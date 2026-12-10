@@ -102,7 +102,6 @@ function openTool(t) {
   $('#modal').hidden = false;
 }
 $('#close').onclick = () => $('#modal').hidden = true;
-$('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').hidden = true; };
-document.onkeydown = e => { if (e.key === 'Escape') $('#modal').hidden = true; };
+/* The dialog closes ONLY with the × button (no outside-click or Esc), so work is never lost by accident. */
 renderGrid();
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
