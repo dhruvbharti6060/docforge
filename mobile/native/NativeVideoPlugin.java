@@ -138,6 +138,7 @@ public class NativeVideoPlugin extends Plugin {
         final double scale = h > 0 ? (double) outH / h : 1;
         final int outW = (int) Math.round(w * scale);
         final double fps = reqFps > 0 ? Math.min(reqFps, srcFps) : srcFps;
+        final double srcFpsF = srcFps;
 
         long vbr;
         if (targetMB > 0) {
@@ -161,7 +162,7 @@ public class NativeVideoPlugin extends Plugin {
                 List<Effect> vfx = new ArrayList<>();
                 if (!copy) {
                     if (needScale) vfx.add(Presentation.createForHeight(outH));
-                    if (reqFps > 0 && reqFps < srcFps) vfx.add(FrameDropEffect.createDefaultFrameDropEffect((float) reqFps));
+                    if (reqFps > 0 && reqFps < srcFpsF) vfx.add(FrameDropEffect.createDefaultFrameDropEffect((float) reqFps));
                 }
                 emb.setEffects(new Effects(Collections.emptyList(), vfx));
                 if (noAudio) emb.setRemoveAudio(true);
