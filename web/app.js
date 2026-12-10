@@ -32,7 +32,8 @@ async function saveFile(blob, name) {
 function openTool(t) {
   let files = [];
   const panel = $('#panel'); panel.innerHTML = '';
-  panel.append(h('h2', { textContent: t.icon + ' ' + t.title }), h('p', { className: 'd', textContent: t.desc }));
+  $('.sheet').classList.remove('full');
+  if (!t.full) panel.append(h('h2', { textContent: t.icon + ' ' + t.title }), h('p', { className: 'd', textContent: t.desc }));
   if (t.custom) { t.custom(panel, { h, saveFile }); $('#modal').hidden = false; return; }
   const input = h('input', { type: 'file', accept: t.accept, multiple: !!t.multiple, hidden: true });
   const drop = h('div', { className: 'drop', textContent: t.multiple ? 'Tap to choose files, or drop them here' : 'Tap to choose a file, or drop it here', tabIndex: 0 });
@@ -85,7 +86,7 @@ function openTool(t) {
     }
     go.disabled = true; msg.textContent = 'Working…';
     try {
-      const ctx = { say: m => { msg.className = 'msg'; msg.textContent = m; }, pct: p => { msg.textContent = 'Working� ' + Math.round(p * 100) + '%'; } };
+      const ctx = { say: m => { msg.className = 'msg'; msg.textContent = m; }, pct: p => { msg.textContent = 'Working… ' + Math.round(p * 100) + '%'; } };
       const out = await t.run(files, o, ctx);
       const note = out.filter(x => typeof x === 'string').join('\n');
       out.filter(x => x && x.blob).forEach(r => {

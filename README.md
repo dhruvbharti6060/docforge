@@ -2,6 +2,12 @@
 
 **Free, private PDF editor and file converter.** Every tool runs on your own device - files are never uploaded anywhere. One codebase ships as a website (PWA), Windows, macOS, Linux, Android and iOS apps.
 
+## Editors (the main event)
+- **PDF editor (visual)** - open a PDF and edit it like a document: see every page, **click existing text to change it**, add text boxes (font, size, colour, bold/italic), highlight, draw, rectangles/ellipses/lines/arrows, **white-out**, **redact** (black boxes, made permanent), insert images, draw & place your **signature**, undo/redo, zoom, and a page sidebar to **reorder, rotate, duplicate, insert blank and delete pages**.
+- **Document editor (Word-style)** - fonts, sizes, bold/italic/underline, colours, headings, lists, alignment, tables, images, links. Opens `.docx/.txt/.md/.html`; saves **DOCX**, PDF, HTML or text.
+
+**Editor limits (honest):** PDFs are not reflowable like Word files. "Edit existing text" covers the line with a box and puts an editable line of the same size on top, using built-in fonts (Helvetica/Times/Courier, Latin characters only), so the font may differ from the original and scanned PDFs have no text to edit (run OCR first). Covered text stays inside the file unless you accept the "remove original text" prompt on save; **redaction always removes it** (those pages become images).
+
 ## Tools (all run on your device)
 **Scan:** Document scanner (camera or photos → perspective crop, enhance / B&W, multi-page → PDF or images, optional OCR) · OCR: image / scanned PDF → text or *searchable* PDF (English)
 
