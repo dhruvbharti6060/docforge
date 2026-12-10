@@ -62,7 +62,13 @@ const VPRESETS = {
 /* Android app: compress with the phone's own hardware encoder (no RAM limit, works for huge files). */
 const nativeVideo = () => { try { return window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeVideo') ? Capacitor.registerPlugin('NativeVideo') : null; } catch { return null; } };
 async function nativeCompress(f, o, P, ctx) {
-  const nv = nativeVideo(), sub = await nv.addListener('progress', e => ctx.pct((e.pct || 0) / 100));
+  const nv = nativeVideo(), t0 = Date.now(); let sub = null;
+  const mm = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+  sub = await nv.addListener('progress', e => {
+    const el = Math.round((e.elapsedMs || (Date.now() - t0)) / 1000);
+    ctx.say('Compressing on your phone: ' + (e.pct >= 0 ? Math.round(e.pct) + '% · ' : '') + fmtMB(e.outBytes || 0) + ' written · ' + mm(el) + ' elapsed' + ((e.outBytes || 0) === 0 && el > 20 ? '\n(starting up… the first output can take a minute for big videos)' : ''));
+  });
+  if (ctx.onCancel) ctx.onCancel(() => nv.cancel());
   try {
     ctx.say('Compressing with your phone\'s video chip… keep the app open, the screen stays on');
     const ab = o.audio === 'preset default' ? P.ab : o.audio;
@@ -70,7 +76,8 @@ async function nativeCompress(f, o, P, ctx) {
       h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
       noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 });
     return ['Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.')];
-  } finally { try { sub.remove(); } catch {} }
+  } catch (e) { if (/cancel/i.test((e && e.message) || '')) return ['Cancelled.']; throw e; }
+  finally { try { sub.remove(); } catch {} }
 }
 const keepExt = n => (['mp4', 'mov', 'm4v', 'mkv', 'webm'].includes(ext(n)) ? ext(n) : 'mkv');
 const videoAccept = '.mp4,.mov,.mkv,.webm,.avi,.m4v,.3gp,.flv,.wmv,.mpg,.mpeg,.ts';

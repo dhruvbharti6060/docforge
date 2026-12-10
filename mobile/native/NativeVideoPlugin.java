@@ -53,6 +53,25 @@ import java.util.List;
  */
 @CapacitorPlugin(name = "NativeVideo")
 public class NativeVideoPlugin extends Plugin {
+    private Transformer active;
+    private PluginCall activeCall;
+    private File activeOut;
+    private boolean[] activeFinished;
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                if (activeFinished != null) activeFinished[0] = true;
+                if (active != null) active.cancel();
+                if (activeOut != null) activeOut.delete();
+                getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (activeCall != null) activeCall.reject("cancelled");
+            } catch (Throwable ignored) { }
+            active = null; activeCall = null; activeOut = null;
+            call.resolve();
+        });
+    }
 
     @PluginMethod
     public void pick(PluginCall call) {
@@ -134,6 +153,7 @@ public class NativeVideoPlugin extends Plugin {
         if (durSec <= 0 && targetMB > 0) { call.reject("Could not read the video length for a target size. Pick another preset."); return; }
 
         final long inSize = sizeOf(uri);
+        final int w0 = w, h0 = h;
         final int outH = (h > 0 && capH > 0 && capH < h) ? capH : h;
         final double scale = h > 0 ? (double) outH / h : 1;
         final int outW = (int) Math.round(w * scale);
@@ -194,13 +214,25 @@ public class NativeVideoPlugin extends Plugin {
                     }
                 });
                 holder[0] = tb.build();
+                active = holder[0]; activeCall = call; activeOut = outFile; activeFinished = finished;
+                final long t0 = System.currentTimeMillis();
                 holder[0].start(emb.build(), outFile.getAbsolutePath());
                 final ProgressHolder ph = new ProgressHolder();
                 main.postDelayed(new Runnable() {
                     @Override public void run() {
                         if (finished[0]) return;
-                        if (holder[0].getProgress(ph) != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                            JSObject p = new JSObject(); p.put("pct", ph.progress); notifyListeners("progress", p);
+                        int st = holder[0].getProgress(ph);
+                        long el = System.currentTimeMillis() - t0, written = outFile.length();
+                        JSObject p = new JSObject();
+                        p.put("pct", st == Transformer.PROGRESS_STATE_AVAILABLE ? ph.progress : -1);
+                        p.put("state", st); p.put("outBytes", (double) written); p.put("elapsedMs", (double) el);
+                        notifyListeners("progress", p);
+                        if (el > 150000 && written == 0) {   // nothing written after 2.5 min = stuck
+                            finished[0] = true;
+                            holder[0].cancel(); outFile.delete();
+                            getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                            call.reject("The phone's video encoder produced no output after 2.5 minutes (progress state " + st + ", source " + w0 + "x" + h0 + "). This video format may not be supported by the hardware encoder on this phone.");
+                            return;
                         }
                         main.postDelayed(this, 700);
                     }

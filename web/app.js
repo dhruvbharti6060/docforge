@@ -90,9 +90,11 @@ function openTool(t) {
       o[op.id] = await getters[op.id]();
       if (op.required && !o[op.id] && o[op.id] !== 0) { msg.className = 'msg er'; msg.textContent = `"${op.label}" is required.`; return; }
     }
+    const cbtn = h('button', { textContent: 'Cancel', hidden: true }); res.append(cbtn);
     go.disabled = true; msg.textContent = 'Working…';
     try {
-      const ctx = { say: m => { msg.className = 'msg'; msg.textContent = m; }, pct: p => { msg.textContent = 'Working… ' + Math.round(p * 100) + '%'; } };
+      const ctx = { say: m => { msg.className = 'msg'; msg.style.whiteSpace = 'pre-wrap'; msg.textContent = m; }, pct: p => { msg.textContent = 'Working… ' + Math.round(p * 100) + '%'; },
+        onCancel: fn => { cbtn.hidden = false; cbtn.onclick = () => { cbtn.disabled = true; cbtn.textContent = 'Cancelling…'; fn(); }; } };
       const out = await t.run(files, o, ctx);
       const note = out.filter(x => typeof x === 'string').join('\n');
       out.filter(x => x && x.blob).forEach(r => {
@@ -101,7 +103,7 @@ function openTool(t) {
       });
       msg.className = 'msg ok'; msg.style.whiteSpace = 'pre-wrap'; msg.textContent = 'Done. ' + (note || 'Your file never left this device.');
     } catch (e) { console.error(e); msg.className = 'msg er'; msg.textContent = 'Failed: ' + (e.message || e); }
-    go.disabled = false;
+    cbtn.remove(); go.disabled = false;
   };
   panel.append(go, msg, res);
   $('#modal').hidden = false;
