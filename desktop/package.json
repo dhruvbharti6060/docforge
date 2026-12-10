@@ -2,7 +2,10 @@
   "name": "docforge-desktop",
   "version": "1.0.0",
   "description": "DocForge - private PDF editor and file converter",
-  "author": "Dhruv Bharti",
+  "author": {
+    "name": "Dhruv Bharti",
+    "email": "dhruvbharti6060@users.noreply.github.com"
+  },
   "license": "MIT",
   "main": "main.js",
   "scripts": {
@@ -10,16 +13,44 @@
     "start": "npm run prepare-web && electron .",
     "dist": "npm run prepare-web && electron-builder"
   },
-  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.1.8" },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
   "build": {
     "appId": "app.docforge.desktop",
     "productName": "DocForge",
-    "files": ["main.js", "web/**/*", "icon.png"],
+    "files": [
+      "main.js",
+      "web/**/*",
+      "icon.png"
+    ],
     "icon": "icon.png",
-    "directories": { "output": "dist" },
-    "win": { "target": ["nsis", "portable"] },
-    "mac": { "target": ["dmg", "zip"], "category": "public.app-category.productivity", "identity": null },
-    "linux": { "target": ["AppImage", "deb"], "category": "Office" },
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "identity": null
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office"
+    },
     "artifactName": "DocForge-${version}-${os}-${arch}.${ext}"
-  }
+  },
+  "homepage": "https://github.com/dhruvbharti6060/docforge"
 }

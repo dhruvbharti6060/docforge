@@ -70,7 +70,7 @@ jobs:
           npx cap add ios
           npx cap sync ios
           cd ios/App
-          xcodebuild -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - run: |
           mkdir -p out && cd mobile/ios/App/build/Build/Products/Debug-iphonesimulator && zip -qry "$GITHUB_WORKSPACE/out/DocForge-ios-simulator.zip" App.app
       - uses: actions/upload-artifact@v4
