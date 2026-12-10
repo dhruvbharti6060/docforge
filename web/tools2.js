@@ -66,7 +66,7 @@ const nativeVideo = () => {
     const C = window.Capacitor;
     if (!(C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.NativeVideo)) return null;
     const P = C.Plugins.NativeVideo;
-    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
+    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), openVideo: a => P.openVideo(a), shareVideo: a => P.shareVideo(a), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
   } catch { return null; }
 };
 async function nativeCompress(f, o, P, ctx) {
@@ -80,10 +80,21 @@ async function nativeCompress(f, o, P, ctx) {
   try {
     ctx.say('Compressing with your phone\'s video chip… keep the app open, the screen stays on');
     const ab = o.audio === 'preset default' ? P.ab : o.audio;
-    const r = await nv.compress({ uri: f._uri, name: f.name, copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
+    const toMs = s => { s = String(s || '').trim(); if (!s) return 0; const p = s.split(':').map(Number); if (p.some(isNaN)) throw new Error('Trim times must look like 90 or 1:30'); return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); };
+    const startMs = toMs(o.trimStart), endMs = toMs(o.trimEnd);
+    if (endMs && endMs <= startMs) throw new Error('Trim end must be after trim start.');
+    const args = { startMs, endMs, codec: /265/.test(o.codec || '') ? 'h265' : 'h264', uri: f._uri, name: f.name, copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
       h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
-      noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 });
-    return ['Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.')];
+      noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 };
+    let r, note = '';
+    try { r = await nv.compress(args); }
+    catch (e) {
+      if (args.codec === 'h265' && !/cancel/i.test((e && e.message) || '')) { ctx.say('This phone cannot encode H.265, switching to H.264…'); args.codec = 'h264'; note = ' (H.265 was not available, used H.264)'; r = await nv.compress(args); }
+      else throw e;
+    }
+    const out = ['Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.') + note];
+    if (r.uri) out.push({ action: { label: '▶ Open video', fn: () => nv.openVideo({ uri: r.uri }) } }, { action: { label: '↗ Share video', fn: () => nv.shareVideo({ uri: r.uri }) } });
+    return out;
   } catch (e) { if (/cancel/i.test((e && e.message) || '')) return ['Cancelled.']; throw e; }
   finally { try { sub.remove(); } catch {} }
 }
@@ -152,6 +163,9 @@ TOOLS.push(
       { id: 'maxh', label: 'Max resolution', type: 'select', options: ['preset default', 'original', '1080', '720', '480', '360'], default: 'original' },
       { id: 'fps', label: 'Frame rate', type: 'select', options: ['original', '30', '24', '15'], default: 'original' },
       { id: 'audio', label: 'Audio', type: 'select', options: ['preset default', 'remove audio', '192k', '128k', '96k', '64k'], default: 'preset default' },
+      { id: 'codec', label: 'Video codec', type: 'select', options: ['H.264 (works everywhere)', 'H.265 / HEVC (about 35% smaller, newer phones)'], default: 'H.264 (works everywhere)', nativeOnly: true },
+      { id: 'trimStart', label: 'Trim: start (optional, e.g. 1:30)', type: 'text', default: '', nativeOnly: true },
+      { id: 'trimEnd', label: 'Trim: end (optional)', type: 'text', default: '', nativeOnly: true },
       { id: 'speed', label: 'Encoding speed (slower = smaller file)', type: 'select', options: ['ultrafast', 'veryfast', 'medium'], default: 'ultrafast', webOnly: true },
     ],
     async run(files, o, ctx = NOCTX) {

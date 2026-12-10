@@ -102,6 +102,7 @@ function openTool(t) {
         const a = h('button', { textContent: '⬇ Download ' + r.name + ' (' + (r.blob.size / 1024).toFixed(0) + ' KB)', onclick: () => saveFile(r.blob, r.name) });
         res.append(a);
       });
+      out.filter(x => x && x.action).forEach(r => res.append(h('button', { textContent: r.action.label, onclick: async () => { try { await r.action.fn(); } catch (e) { msg.className = 'msg er'; msg.textContent = (e && e.message) || String(e); } } })));
       msg.className = 'msg ok'; msg.style.whiteSpace = 'pre-wrap'; msg.textContent = 'Done. ' + (note || 'Your file never left this device.');
     } catch (e) { console.error(e); msg.className = 'msg er'; msg.textContent = 'Failed: ' + (e.message || e); }
     cbtn.remove(); go.disabled = false;

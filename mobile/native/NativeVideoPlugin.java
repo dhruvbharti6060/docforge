@@ -131,6 +131,9 @@ public class NativeVideoPlugin extends Plugin {
         final int audioBps = call.getInt("audioBps", 128000);
         final boolean noAudio = Boolean.TRUE.equals(call.getBoolean("noAudio", false));
         final String name = call.getString("name", "video.mp4");
+        final boolean hevc = "h265".equals(call.getString("codec", "h264"));
+        final long startMs = (long) (double) call.getDouble("startMs", 0.0);
+        final long endMs = (long) (double) call.getDouble("endMs", 0.0);
 
         // read source facts
         int w = 0, h = 0, rot = 0; double durSec = 0, srcFps = 0; long srcBr = 0;
@@ -150,6 +153,10 @@ public class NativeVideoPlugin extends Plugin {
         } finally { try { mr.release(); } catch (Exception ignored) { } }
         if (rot == 90 || rot == 270) { int t = w; w = h; h = t; }
         if (srcFps <= 0) srcFps = 30;
+        double clipSec = durSec;
+        if (endMs > 0) clipSec = Math.min(durSec > 0 ? durSec : Double.MAX_VALUE, endMs / 1000.0) - startMs / 1000.0;
+        else if (startMs > 0) clipSec = durSec - startMs / 1000.0;
+        if (clipSec <= 0) clipSec = durSec;
         if (durSec <= 0 && targetMB > 0) { call.reject("Could not read the video length for a target size. Pick another preset."); return; }
 
         final long inSize = sizeOf(uri);
@@ -162,12 +169,13 @@ public class NativeVideoPlugin extends Plugin {
 
         long vbr;
         if (targetMB > 0) {
-            double total = targetMB * 8 * 1024 * 1024 * 0.93 / durSec;
+            double total = targetMB * 8 * 1024 * 1024 * 0.93 / clipSec;
             vbr = (long) Math.max(100_000, total - (noAudio ? 0 : audioBps));
         } else {
             double bpp = crf <= 18 ? 0.14 : crf <= 23 ? 0.09 : crf <= 28 ? 0.055 : crf <= 32 ? 0.04 : 0.03;
             vbr = (long) (bpp * Math.max(1, outW) * Math.max(1, outH) * fps);
             if (srcBr > 0) vbr = Math.min(vbr, (long) (srcBr * 0.85));
+            if (hevc) vbr = (long) (vbr * 0.65);   // H.265 needs ~35% less for the same look
             vbr = Math.max(vbr, 150_000);
         }
         final long videoBitrate = Math.min(vbr, Integer.MAX_VALUE);
@@ -178,7 +186,13 @@ public class NativeVideoPlugin extends Plugin {
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
                 getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                EditedMediaItem.Builder emb = new EditedMediaItem.Builder(new MediaItem.Builder().setUri(uri).build());
+                MediaItem.Builder mib = new MediaItem.Builder().setUri(uri);
+                if (startMs > 0 || endMs > 0) {
+                    MediaItem.ClippingConfiguration.Builder cc = new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs);
+                    if (endMs > 0) cc.setEndPositionMs(endMs);
+                    mib.setClippingConfiguration(cc.build());
+                }
+                EditedMediaItem.Builder emb = new EditedMediaItem.Builder(mib.build());
                 List<Effect> vfx = new ArrayList<>();
                 if (!copy) {
                     if (needScale) vfx.add(Presentation.createForHeight(outH));
@@ -189,7 +203,7 @@ public class NativeVideoPlugin extends Plugin {
 
                 Transformer.Builder tb = new Transformer.Builder(getContext());
                 if (!copy) {
-                    tb.setVideoMimeType(MimeTypes.VIDEO_H264);
+                    tb.setVideoMimeType(hevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264);
                     tb.setEncoderFactory(new DefaultEncoderFactory.Builder(getContext())
                         .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate((int) videoBitrate).build())
                         .setRequestedAudioEncoderSettings(new AudioEncoderSettings.Builder().setBitrate(audioBps).build())
@@ -244,6 +258,31 @@ public class NativeVideoPlugin extends Plugin {
         });
     }
 
+    @PluginMethod
+    public void openVideo(PluginCall call) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(Uri.parse(call.getString("uri")), "video/mp4");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Throwable t) { call.reject("No app to open the video: " + t.getMessage()); }
+    }
+
+    @PluginMethod
+    public void shareVideo(PluginCall call) {
+        try {
+            Intent s = new Intent(Intent.ACTION_SEND);
+            s.setType("video/mp4");
+            s.putExtra(Intent.EXTRA_STREAM, Uri.parse(call.getString("uri")));
+            s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent c = Intent.createChooser(s, "Share video");
+            c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(c);
+            call.resolve();
+        } catch (Throwable t) { call.reject("Could not share: " + t.getMessage()); }
+    }
+
     private long sizeOf(Uri u) {
         try (Cursor c = getContext().getContentResolver().query(u, null, null, null, null)) {
             if (c != null && c.moveToFirst()) { int s = c.getColumnIndex(OpenableColumns.SIZE); if (s >= 0 && !c.isNull(s)) return c.getLong(s); }
@@ -255,7 +294,7 @@ public class NativeVideoPlugin extends Plugin {
         try {
             String base = srcName.replaceAll("\\.[^.]+$", "");
             String fname = base + "-compressed.mp4";
-            String where;
+            String where; String savedUri = null;
             ContentResolver cr = getContext().getContentResolver();
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
@@ -269,6 +308,7 @@ public class NativeVideoPlugin extends Plugin {
                     byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
                 v.clear(); v.put(MediaStore.Video.Media.IS_PENDING, 0); cr.update(item, v, null, null);
+                savedUri = item.toString();
                 where = "Movies/DocForge/" + fname + " (open it in your Gallery or Files app)";
             } else {
                 File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), "DocForge"); dir.mkdirs();
@@ -281,6 +321,7 @@ public class NativeVideoPlugin extends Plugin {
             long outSize = outFile.length();
             outFile.delete();
             JSObject r = new JSObject();
+            if (savedUri != null) r.put("uri", savedUri);
             r.put("where", where); r.put("inSize", (double) inSize); r.put("outSize", (double) outSize);
             call.resolve(r);
         } catch (Throwable t) {
