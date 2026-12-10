@@ -60,10 +60,10 @@ function openTool(t) {
   }
   if (!t.noFile) panel.append(drop, input, list);
 
-  const getters = {};
+  const getters = {}, selects = {};
   (t.options || []).forEach(op => {
     const wrap = h('div', { className: 'f' }); wrap.append(h('label', { className: 'o', textContent: op.label + (op.required ? ' *' : '') }));
-    if (op.type === 'select') { const s = h('select'); op.options.forEach(v => s.append(h('option', { value: v, textContent: v, selected: v === op.default }))); wrap.append(s); getters[op.id] = () => s.value; }
+    if (op.type === 'select') { const s = h('select'); op.options.forEach(v => s.append(h('option', { value: v, textContent: v, selected: v === op.default }))); wrap.append(s); getters[op.id] = () => s.value; selects[op.id] = s; if (op.onChange) s.onchange = () => op.onChange(s.value, (id, v) => { if (selects[id]) selects[id].value = v; }); }
     else if (op.type === 'textarea') { const i = h('textarea', { rows: 5, value: op.default ?? '', placeholder: op.placeholder || '' }); i.style.cssText = 'width:100%;padding:9px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font:inherit'; wrap.append(i); getters[op.id] = () => i.value; }
     else if (op.type === 'checkbox') { const i = h('input', { type: 'checkbox', checked: !!op.default }); i.style.width = 'auto'; wrap.append(i); getters[op.id] = () => i.checked; }
     else if (op.type === 'file') { const i = h('input', { type: 'file', accept: op.accept }); wrap.append(i); getters[op.id] = () => i.files[0] || null; }
@@ -77,6 +77,7 @@ function openTool(t) {
       const clr = h('button', { className: 'mini', textContent: 'Clear', onclick: () => { ctx.clearRect(0, 0, c.width, c.height); dirty = false; } });
       wrap.append(c, clr); getters[op.id] = () => dirty ? new Promise(r => c.toBlob(r, 'image/png')) : null;
     } else { const i = h('input', { type: op.type === 'number' ? 'number' : op.type === 'color' ? 'color' : 'text', value: op.default ?? '', placeholder: op.placeholder || '' }); if (op.type === 'number') i.step = 'any'; wrap.append(i); getters[op.id] = () => i.value; }
+    if ((op.webOnly && nv) || (op.nativeOnly && !nv)) wrap.hidden = true;  /* option that does not apply to this engine */
     panel.append(wrap);
   });
 

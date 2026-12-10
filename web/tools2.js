@@ -146,12 +146,13 @@ TOOLS.push(
   /* ===== video & audio ===== */
   { id: 'vcompress', group: 'media', icon: '🎬', title: 'Video compressor', desc: 'Shrink videos: from near-lossless to tiny, or hit a target size.', accept: videoAccept, nativePick: true,
     options: [
-      { id: 'preset', label: 'Quality / size preset', type: 'select', options: Object.keys(VPRESETS), default: Object.keys(VPRESETS)[2] },
+      { id: 'preset', label: 'Quality / size preset', type: 'select', options: Object.keys(VPRESETS), default: Object.keys(VPRESETS)[0],
+        onChange: (v, set) => set('maxh', VPRESETS[v] && VPRESETS[v].h ? 'preset default' : 'original') },
       { id: 'target', label: 'Target size in MB (for "Target file size")', type: 'number', default: 10 },
-      { id: 'maxh', label: 'Max resolution', type: 'select', options: ['preset default', 'original', '1080', '720', '480', '360'], default: 'preset default' },
+      { id: 'maxh', label: 'Max resolution', type: 'select', options: ['preset default', 'original', '1080', '720', '480', '360'], default: 'original' },
       { id: 'fps', label: 'Frame rate', type: 'select', options: ['original', '30', '24', '15'], default: 'original' },
       { id: 'audio', label: 'Audio', type: 'select', options: ['preset default', 'remove audio', '192k', '128k', '96k', '64k'], default: 'preset default' },
-      { id: 'speed', label: 'Encoding speed (slower = smaller file)', type: 'select', options: ['ultrafast', 'veryfast', 'medium'], default: 'veryfast' },
+      { id: 'speed', label: 'Encoding speed (slower = smaller file)', type: 'select', options: ['ultrafast', 'veryfast', 'medium'], default: 'ultrafast', webOnly: true },
     ],
     async run(files, o, ctx = NOCTX) {
       const f = files[0], P = VPRESETS[o.preset] || VPRESETS[Object.keys(VPRESETS)[2]];
