@@ -11,6 +11,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.view.WindowManager;
 
@@ -31,6 +32,7 @@ import androidx.media3.transformer.ProgressHolder;
 import androidx.media3.transformer.Transformer;
 import androidx.media3.transformer.VideoEncoderSettings;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -78,31 +80,90 @@ public class NativeVideoPlugin extends Plugin {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("video/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(call, i, "pickResult");
     }
 
     @ActivityCallback
     private void pickResult(PluginCall call, ActivityResult result) {
         if (call == null) return;
-        if (result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
-            call.reject("cancelled");
-            return;
+        Intent d = result.getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || d == null) { call.reject("cancelled"); return; }
+        List<Uri> uris = new ArrayList<>();
+        if (d.getClipData() != null) { for (int k = 0; k < d.getClipData().getItemCount(); k++) uris.add(d.getClipData().getItemAt(k).getUri()); }
+        else if (d.getData() != null) uris.add(d.getData());
+        if (uris.isEmpty()) { call.reject("cancelled"); return; }
+        JSArray arr = new JSArray();
+        for (Uri u : uris) {
+            String name = "video";
+            long size = 0;
+            try (Cursor c = getContext().getContentResolver().query(u, null, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME), s = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (n >= 0) name = c.getString(n);
+                    if (s >= 0 && !c.isNull(s)) size = c.getLong(s);
+                }
+            } catch (Exception ignored) { }
+            JSObject o = new JSObject();
+            o.put("uri", u.toString()); o.put("name", name); o.put("size", (double) size);
+            arr.put(o);
         }
-        Uri u = result.getData().getData();
-        String name = "video";
-        long size = 0;
-        try (Cursor c = getContext().getContentResolver().query(u, null, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME), s = c.getColumnIndex(OpenableColumns.SIZE);
-                if (n >= 0) name = c.getString(n);
-                if (s >= 0 && !c.isNull(s)) size = c.getLong(s);
+        JSObject r = new JSObject();
+        r.put("items", arr);
+        call.resolve(r);
+    }
+
+    /** Pick a whole folder; returns every video inside it (sub-folders included). */
+    @PluginMethod
+    public void pickFolder(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        startActivityForResult(call, i, "folderResult");
+    }
+
+    @ActivityCallback
+    private void folderResult(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        final Intent d = result.getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || d == null || d.getData() == null) { call.reject("cancelled"); return; }
+        final Uri tree = d.getData();
+        new Thread(() -> {
+            try {
+                String treeId = DocumentsContract.getTreeDocumentId(tree);
+                String folderName = "videos";
+                try (Cursor c = getContext().getContentResolver().query(DocumentsContract.buildDocumentUriUsingTree(tree, treeId),
+                        new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
+                    if (c != null && c.moveToFirst() && c.getString(0) != null) folderName = c.getString(0);
+                } catch (Exception ignored) { }
+                JSArray arr = new JSArray();
+                listVideos(tree, treeId, arr, 0);
+                JSObject r = new JSObject();
+                r.put("folder", folderName); r.put("items", arr);
+                call.resolve(r);
+            } catch (Throwable t) {
+                call.reject("Could not read that folder: " + t.getMessage());
+            }
+        }).start();
+    }
+
+    private void listVideos(Uri tree, String parentDocId, JSArray out, int depth) {
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId);
+        String[] cols = { DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE };
+        try (Cursor c = getContext().getContentResolver().query(children, cols, null, null, null)) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String id = c.getString(0), nm = c.getString(1), mime = c.getString(2);
+                long size = c.isNull(3) ? 0 : c.getLong(3);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (depth < 6) listVideos(tree, id, out, depth + 1);
+                } else if (mime != null && mime.startsWith("video/")) {
+                    JSObject o = new JSObject();
+                    o.put("uri", DocumentsContract.buildDocumentUriUsingTree(tree, id).toString());
+                    o.put("name", nm); o.put("size", (double) size);
+                    out.put(o);
+                }
             }
         } catch (Exception ignored) { }
-        JSObject r = new JSObject();
-        r.put("uri", u.toString());
-        r.put("name", name);
-        r.put("size", (double) size);
-        call.resolve(r);
     }
 
     @PluginMethod
@@ -131,6 +192,7 @@ public class NativeVideoPlugin extends Plugin {
         final int audioBps = call.getInt("audioBps", 128000);
         final boolean noAudio = Boolean.TRUE.equals(call.getBoolean("noAudio", false));
         final String name = call.getString("name", "video.mp4");
+        final String subdir = (call.getString("subdir", "") + "").replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         final boolean hevc = "h265".equals(call.getString("codec", "h264"));
         final long startMs = (long) (double) call.getDouble("startMs", 0.0);
         final long endMs = (long) (double) call.getDouble("endMs", 0.0);
@@ -217,7 +279,7 @@ public class NativeVideoPlugin extends Plugin {
                     public void onCompleted(Composition composition, ExportResult exportResult) {
                         finished[0] = true;
                         getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                        new Thread(() -> finish(call, outFile, name, inSize)).start();
+                        new Thread(() -> finish(call, outFile, name, inSize, subdir)).start();
                     }
                     @Override
                     public void onError(Composition composition, ExportResult exportResult, ExportException e) {
@@ -290,17 +352,18 @@ public class NativeVideoPlugin extends Plugin {
         return 0;
     }
 
-    private void finish(PluginCall call, File outFile, String srcName, long inSize) {
+    private void finish(PluginCall call, File outFile, String srcName, long inSize, String subdir) {
         try {
             String base = srcName.replaceAll("\\.[^.]+$", "");
             String fname = base + "-compressed.mp4";
             String where; String savedUri = null;
+            String rel = "DocForge" + (subdir.isEmpty() ? "" : "/" + subdir);
             ContentResolver cr = getContext().getContentResolver();
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Video.Media.DISPLAY_NAME, fname);
                 v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/DocForge");
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + rel);
                 v.put(MediaStore.Video.Media.IS_PENDING, 1);
                 Uri item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
                 if (item == null) throw new Exception("could not create the output file");
@@ -309,9 +372,9 @@ public class NativeVideoPlugin extends Plugin {
                 }
                 v.clear(); v.put(MediaStore.Video.Media.IS_PENDING, 0); cr.update(item, v, null, null);
                 savedUri = item.toString();
-                where = "Movies/DocForge/" + fname + " (open it in your Gallery or Files app)";
+                where = "Movies/" + rel + "/" + fname + " (open it in your Gallery or Files app)";
             } else {
-                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), "DocForge"); dir.mkdirs();
+                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), rel); dir.mkdirs();
                 File dst = new File(dir, fname);
                 try (InputStream in = new FileInputStream(outFile); OutputStream out = new java.io.FileOutputStream(dst)) {
                     byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);

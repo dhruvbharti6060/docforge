@@ -66,37 +66,57 @@ const nativeVideo = () => {
     const C = window.Capacitor;
     if (!(C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.NativeVideo)) return null;
     const P = C.Plugins.NativeVideo;
-    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), openVideo: a => P.openVideo(a), shareVideo: a => P.shareVideo(a), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
+    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), pickFolder: () => P.pickFolder(), openVideo: a => P.openVideo(a), shareVideo: a => P.shareVideo(a), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
   } catch { return null; }
 };
-async function nativeCompress(f, o, P, ctx) {
-  const nv = nativeVideo(), t0 = Date.now(); let sub = null;
+async function nativeCompress(files, o, P, ctx) {
+  const nv = nativeVideo(), batch = files.length > 1;
   const mm = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-  sub = await nv.addListener('progress', e => {
-    const el = Math.round((e.elapsedMs || (Date.now() - t0)) / 1000);
-    ctx.say('Compressing on your phone: ' + (e.pct >= 0 ? Math.round(e.pct) + '% · ' : '') + fmtMB(e.outBytes || 0) + ' written · ' + mm(el) + ' elapsed' + ((e.outBytes || 0) === 0 && el > 20 ? '\n(starting up… the first output can take a minute for big videos)' : ''));
+  const toMs = s => { s = String(s || '').trim(); if (!s) return 0; const p = s.split(':').map(Number); if (p.some(isNaN)) throw new Error('Trim times must look like 90 or 1:30'); return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); };
+  const startMs = toMs(o.trimStart), endMs = toMs(o.trimEnd);
+  if (endMs && endMs <= startMs) throw new Error('Trim end must be after trim start.');
+  if (batch && (startMs || endMs)) throw new Error('Trim works on one video at a time. Clear the trim fields to compress several videos.');
+  const ab = o.audio === 'preset default' ? P.ab : o.audio;
+  const base = { startMs, endMs, codec: /265/.test(o.codec || '') ? 'h265' : 'h264', copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
+    h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
+    noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 };
+  let label = '', cancelled = false;
+  const sub = await nv.addListener('progress', e => {
+    const el = Math.round((e.elapsedMs || 0) / 1000);
+    ctx.say(label + 'Compressing on your phone: ' + (e.pct >= 0 ? Math.round(e.pct) + '% · ' : '') + fmtMB(e.outBytes || 0) + ' written · ' + mm(el) + ' elapsed' + ((e.outBytes || 0) === 0 && el > 20 ? '\n(starting up… the first output can take a minute for big videos)' : ''));
   });
-  if (ctx.onCancel) ctx.onCancel(() => nv.cancel());
+  if (ctx.onCancel) ctx.onCancel(() => { cancelled = true; nv.cancel(); });
+  const done = [], failed = []; let totIn = 0, totOut = 0, lastUri = null, note = '';
   try {
-    ctx.say('Compressing with your phone\'s video chip… keep the app open, the screen stays on');
-    const ab = o.audio === 'preset default' ? P.ab : o.audio;
-    const toMs = s => { s = String(s || '').trim(); if (!s) return 0; const p = s.split(':').map(Number); if (p.some(isNaN)) throw new Error('Trim times must look like 90 or 1:30'); return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); };
-    const startMs = toMs(o.trimStart), endMs = toMs(o.trimEnd);
-    if (endMs && endMs <= startMs) throw new Error('Trim end must be after trim start.');
-    const args = { startMs, endMs, codec: /265/.test(o.codec || '') ? 'h265' : 'h264', uri: f._uri, name: f.name, copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
-      h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
-      noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 };
-    let r, note = '';
-    try { r = await nv.compress(args); }
-    catch (e) {
-      if (args.codec === 'h265' && !/cancel/i.test((e && e.message) || '')) { ctx.say('This phone cannot encode H.265, switching to H.264…'); args.codec = 'h264'; note = ' (H.265 was not available, used H.264)'; r = await nv.compress(args); }
-      else throw e;
+    for (let i = 0; i < files.length && !cancelled; i++) {
+      const f = files[i]; label = batch ? `Video ${i + 1} of ${files.length}: ${f.name}\n` : '';
+      const args = { ...base, uri: f._uri, name: f.name, subdir: f._folder || '' };
+      try {
+        let r;
+        try { r = await nv.compress(args); }
+        catch (e) {
+          if (args.codec === 'h265' && !/cancel/i.test((e && e.message) || '')) { ctx.say(label + 'This phone cannot encode H.265, switching to H.264…'); args.codec = 'h264'; base.codec = 'h264'; note = ' (H.265 was not available, used H.264)'; r = await nv.compress(args); }
+          else throw e;
+        }
+        totIn += r.inSize || 0; totOut += r.outSize || 0; lastUri = r.uri; done.push(f.name + ': ' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize));
+        if (!batch) done[0] = 'Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.') + note;
+      } catch (e) {
+        const m = (e && e.message) || String(e);
+        if (/cancel/i.test(m)) { cancelled = true; break; }
+        failed.push(f.name + ': ' + m);
+        if (!batch) throw e;
+      }
     }
-    const out = ['Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.') + note];
-    if (r.uri) out.push({ action: { label: '▶ Open video', fn: () => nv.openVideo({ uri: r.uri }) } }, { action: { label: '↗ Share video', fn: () => nv.shareVideo({ uri: r.uri }) } });
+  } finally { try { sub.remove(); } catch {} }
+  if (!batch) {
+    if (cancelled && !done.length) return ['Cancelled.'];
+    const out = [done[0]];
+    if (lastUri) out.push({ action: { label: '▶ Open video', fn: () => nv.openVideo({ uri: lastUri }) } }, { action: { label: '↗ Share video', fn: () => nv.shareVideo({ uri: lastUri }) } });
     return out;
-  } catch (e) { if (/cancel/i.test((e && e.message) || '')) return ['Cancelled.']; throw e; }
-  finally { try { sub.remove(); } catch {} }
+  }
+  const where = 'Movies/DocForge/' + (files[0]._folder ? files[0]._folder.replace(/[\\/:*?"<>|]/g, '_') + '/' : '');
+  const head = (cancelled ? 'Cancelled after ' : 'Finished ') + done.length + ' of ' + files.length + ' videos. ' + (done.length ? fmtMB(totIn) + ' → ' + fmtMB(totOut) + (totIn ? ' (' + pctOf(totOut, totIn) + '% smaller). ' : '. ') + 'Saved in ' + where + note : '');
+  return [head + (failed.length ? '\n\nCould not process ' + failed.length + ':\n' + failed.join('\n') : '') + (done.length ? '\n\n' + done.join('\n') : '')];
 }
 const keepExt = n => (['mp4', 'mov', 'm4v', 'mkv', 'webm'].includes(ext(n)) ? ext(n) : 'mkv');
 const videoAccept = '.mp4,.mov,.mkv,.webm,.avi,.m4v,.3gp,.flv,.wmv,.mpg,.mpeg,.ts';
@@ -152,10 +172,31 @@ async function searchablePdf(canvases, ctx, ocr = true) {
   return { bytes: await doc.save(), texts };
 }
 
+async function compressOneWeb(f, o, P, ctx, batch) {
+  const dur = P.target ? await mediaDuration(f) : 0;
+  if (P.target && !dur) throw new Error('Could not read the video length for a target size. Pick another preset.');
+  const kept = keepExt(f.name), out = P.copy ? 'out.' + kept : 'out.mp4';
+  const blob = await runFF(f, inName => {
+    if (P.copy) return ['-i', inName, '-c', 'copy', '-map_metadata', '-1', ...(kept === 'mp4' || kept === 'mov' || kept === 'm4v' ? ['-movflags', '+faststart'] : []), out];
+    const a = ['-i', inName, '-c:v', 'libx264', '-preset', o.speed, '-pix_fmt', 'yuv420p'];
+    const h = o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh;
+    const vf = []; if (h) vf.push(`scale=-2:'min(ih,${h})'`); if (o.fps !== 'original') vf.push('fps=' + o.fps);
+    if (vf.length) a.push('-vf', vf.join(','));
+    if (P.target) {
+      const ab = 96, total = (+o.target || 10) * 8 * 1024 * 0.93 / dur, vk = Math.max(80, Math.round(total - ab));
+      a.push('-b:v', vk + 'k', '-maxrate', Math.round(vk * 1.5) + 'k', '-bufsize', vk * 2 + 'k');
+    } else a.push('-crf', String(P.crf));
+    if (o.audio === 'remove audio') a.push('-an'); else a.push('-c:a', 'aac', '-b:a', o.audio === 'preset default' ? P.ab : o.audio, ...(P.mono ? ['-ac', '1'] : []));
+    a.push('-movflags', '+faststart', out); return a;
+  }, out, ctx);
+  if (blob.size >= f.size && !P.target && !P.copy) return [ok(base(f.name) + '.' + ext(f.name), f), `${batch ? f.name + ': ' : ''}This video is already well compressed (${fmtMB(f.size)}); the original is returned unchanged. Try a smaller preset.`];
+  return [ok(base(f.name) + (P.copy ? '-repacked.' + kept : '-compressed.mp4'), blob), `${batch ? f.name + ': ' : ''}${fmtMB(f.size)} → ${fmtMB(blob.size)} (${pctOf(blob.size, f.size)}% smaller).`];
+}
+
 /* ---------- registry additions ---------- */
 TOOLS.push(
   /* ===== video & audio ===== */
-  { id: 'vcompress', group: 'media', icon: '🎬', title: 'Video compressor', desc: 'Shrink videos: from near-lossless to tiny, or hit a target size.', accept: videoAccept, nativePick: true,
+  { id: 'vcompress', group: 'media', icon: '🎬', title: 'Video compressor', desc: 'Shrink videos: from near-lossless to tiny, or hit a target size.', accept: videoAccept, nativePick: true, multiple: true, folder: true,
     options: [
       { id: 'preset', label: 'Quality / size preset', type: 'select', options: Object.keys(VPRESETS), default: Object.keys(VPRESETS)[0],
         onChange: (v, set) => set('maxh', VPRESETS[v] && VPRESETS[v].h ? 'preset default' : 'original') },
@@ -169,26 +210,15 @@ TOOLS.push(
       { id: 'speed', label: 'Encoding speed (slower = smaller file)', type: 'select', options: ['ultrafast', 'veryfast', 'medium'], default: 'ultrafast', webOnly: true },
     ],
     async run(files, o, ctx = NOCTX) {
-      const f = files[0], P = VPRESETS[o.preset] || VPRESETS[Object.keys(VPRESETS)[2]];
-      if (f._uri) return nativeCompress(f, o, P, ctx);
-      const dur = P.target ? await mediaDuration(f) : 0;
-      if (P.target && !dur) throw new Error('Could not read the video length for a target size. Pick another preset.');
-      const kept = keepExt(f.name), out = P.copy ? 'out.' + kept : 'out.mp4';
-      const blob = await runFF(f, inName => {
-        if (P.copy) return ['-i', inName, '-c', 'copy', '-map_metadata', '-1', ...(kept === 'mp4' || kept === 'mov' || kept === 'm4v' ? ['-movflags', '+faststart'] : []), out];
-        const a = ['-i', inName, '-c:v', 'libx264', '-preset', o.speed, '-pix_fmt', 'yuv420p'];
-        const h = o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh;
-        const vf = []; if (h) vf.push(`scale=-2:'min(ih,${h})'`); if (o.fps !== 'original') vf.push('fps=' + o.fps);
-        if (vf.length) a.push('-vf', vf.join(','));
-        if (P.target) {
-          const ab = 96, total = (+o.target || 10) * 8 * 1024 * 0.93 / dur, vk = Math.max(80, Math.round(total - ab));
-          a.push('-b:v', vk + 'k', '-maxrate', Math.round(vk * 1.5) + 'k', '-bufsize', vk * 2 + 'k');
-        } else a.push('-crf', String(P.crf));
-        if (o.audio === 'remove audio') a.push('-an'); else a.push('-c:a', 'aac', '-b:a', o.audio === 'preset default' ? P.ab : o.audio, ...(P.mono ? ['-ac', '1'] : []));
-        a.push('-movflags', '+faststart', out); return a;
-      }, out, ctx);
-      if (blob.size >= f.size && !P.target && !P.copy) return [ok(base(f.name) + '.' + ext(f.name), f), `This video is already well compressed (${fmtMB(f.size)}); the original is returned unchanged. Try a smaller preset.`];
-      return [ok(base(f.name) + (P.copy ? '-repacked.' + kept : '-compressed.mp4'), blob), `${fmtMB(f.size)} → ${fmtMB(blob.size)} (${pctOf(blob.size, f.size)}% smaller).`];
+      const P = VPRESETS[o.preset] || VPRESETS[Object.keys(VPRESETS)[0]];
+      if (files[0]._uri) return nativeCompress(files, o, P, ctx);
+      const results = [];
+      for (let i = 0; i < files.length; i++) {
+        if (files.length > 1) ctx.say(`Video ${i + 1} of ${files.length}: ${files[i].name}`);
+        try { results.push(...(await compressOneWeb(files[i], o, P, ctx, files.length > 1))); }
+        catch (e) { if (files.length === 1) throw e; results.push(files[i].name + ': ' + e.message); }
+      }
+      return results;
     } },
   { id: 'vtrim', group: 'media', icon: '✂️', title: 'Trim / cut video', desc: 'Keep only a section of a video.', accept: videoAccept,
     options: [{ id: 'start', label: 'Start (seconds or mm:ss)', type: 'text', default: '0' }, { id: 'end', label: 'End (seconds or mm:ss)', type: 'text', required: true }, { id: 'precise', label: 'Frame-accurate (re-encodes, slower)', type: 'checkbox', default: false }],
