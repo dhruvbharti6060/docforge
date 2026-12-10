@@ -42,7 +42,7 @@ function openTool(t) {
   const drawList = () => {
     list.innerHTML = '';
     files.forEach((f, i) => {
-      const li = h('li'); li.append(h('span', { textContent: f.name + ' (' + (f.size > 1 << 30 ? (f.size / 1073741824).toFixed(2) + ' GB' : f.size > 1 << 20 ? (f.size / 1048576).toFixed(1) + ' MB' : (f.size / 1024).toFixed(0) + ' KB') + ')' }));
+      const li = h('li'); li.append(h('span', { textContent: (f._folderName ? f._folderName + ' / ' : '') + f.name + ' (' + (f.size > 1 << 30 ? (f.size / 1073741824).toFixed(2) + ' GB' : f.size > 1 << 20 ? (f.size / 1048576).toFixed(1) + ' MB' : (f.size / 1024).toFixed(0) + ' KB') + ')' }));
       if (t.multiple) { const up = h('button', { textContent: '↑', title: 'Move up', onclick: () => { if (i) { [files[i - 1], files[i]] = [files[i], files[i - 1]]; drawList(); } } }); const dn = h('button', { textContent: '↓', title: 'Move down', onclick: () => { if (i < files.length - 1) { [files[i + 1], files[i]] = [files[i], files[i + 1]]; drawList(); } } }); li.append(up, dn); }
       li.append(h('button', { textContent: '✕', title: 'Remove', onclick: () => { files.splice(i, 1); drawList(); } }));
       list.append(li);
@@ -58,13 +58,28 @@ function openTool(t) {
   let folderBtn = null;
   if (nv) {  /* Android app: system pickers, so huge videos are never loaded into memory */
     drop.textContent = 'Tap to choose videos (any size)';
-    const setItems = (items, outRel) => {
-      files = items.map(i => ({ name: i.name, size: i.size, _uri: i.uri, _outRel: outRel || '' })); drawList();
-      msg.className = 'msg'; msg.textContent = files.length > 1 ? files.length + ' videos selected (' + sizeTxt(files.reduce((a, f) => a + f.size, 0)) + ' in total)' : '';
+    const folders = [];   // several folders can be queued; each is compressed into its own "<Folder>-compressed"
+    const fbar = h('div', { className: 'fbar' });
+    const total = () => files.reduce((x, f) => x + f.size, 0);
+    const note = () => { msg.className = 'msg'; msg.textContent = files.length > 1 ? files.length + ' videos' + (folders.length > 1 ? ' in ' + folders.length + ' folders' : '') + ' selected (' + sizeTxt(total()) + ' in total)' : ''; };
+    const rebuild = () => {
+      files = folders.flatMap(F => F.items.map(i => ({ name: i.name, size: i.size, _uri: i.uri, _outRel: F.outRel || '', _folderName: F.folder })));
+      fbar.innerHTML = '';
+      folders.forEach((F, k) => fbar.append(h('span', { className: 'chip', textContent: '📁 ' + F.folder + ' (' + F.items.length + ' · ' + sizeTxt(F.items.reduce((x, y) => x + y.size, 0)) + ') ' }, h('button', { textContent: '✕', title: 'Remove this folder', onclick: () => { folders.splice(k, 1); rebuild(); } }))));
+      drawList(); note();
     };
     const fail = e => { if (!/cancel/i.test((e && e.message) || '')) { msg.className = 'msg er'; msg.textContent = 'Could not open the picker: ' + ((e && e.message) || e); } };
-    drop.onclick = async () => { try { setItems((await nv.pick()).items, ''); } catch (e) { fail(e); } };
-    if (t.folder) folderBtn = h('button', { className: 'mini', textContent: '📁 Compress a whole folder', onclick: async () => { try { const r = await nv.pickFolder(); if (!r.items.length) { msg.className = 'msg er'; msg.textContent = 'No videos found in "' + r.folder + '".'; return; } setItems(r.items, r.outRel); } catch (e) { fail(e); } } });
+    drop.onclick = async () => { try { const r = await nv.pick(); folders.length = 0; fbar.innerHTML = ''; files = r.items.map(i => ({ name: i.name, size: i.size, _uri: i.uri, _outRel: '' })); drawList(); note(); } catch (e) { fail(e); } };
+    if (t.folder) folderBtn = h('button', { className: 'mini', textContent: '📁 Add a folder (tap again to add more)', onclick: async () => {
+      try {
+        const r = await nv.pickFolder();
+        if (!r.items.length) { msg.className = 'msg er'; msg.textContent = 'No videos found in "' + r.folder + '".'; return; }
+        if (folders.some(F => F.outRel === r.outRel)) { msg.className = 'msg er'; msg.textContent = '"' + r.folder + '" is already in the list.'; return; }
+        if (!folders.length) files = [];   // leave single-file mode
+        folders.push(r); rebuild();
+      } catch (e) { fail(e); }
+    } });
+    if (folderBtn) folderBtn._extra = fbar;
   } else if (t.folder) {  /* desktop browsers / desktop apps: choose a folder, take every video in it */
     const fin = h('input', { type: 'file', hidden: true }); fin.webkitdirectory = true; fin.multiple = true;
     fin.onchange = () => {
@@ -77,7 +92,7 @@ function openTool(t) {
     folderBtn._extra = fin;
   }
   if (!t.noFile) panel.append(drop, input, list);
-  if (folderBtn) { drop.after(folderBtn); if (folderBtn._extra) panel.append(folderBtn._extra); }
+  if (folderBtn) { drop.after(folderBtn); if (folderBtn._extra) drop.after(folderBtn, folderBtn._extra); }
   list.style.cssText = 'max-height:220px;overflow:auto';
 
   const getters = {}, selects = {};

@@ -54,3 +54,4 @@ nav{flex-wrap:wrap}
 @media(max-width:700px){.docpage{padding:24px 16px;min-height:600px}.pside{width:96px}}
 select.primary-sel{background:var(--ac);color:#fff;border-radius:8px;padding:6px}
 @media print{body.pdoc header,body.pdoc main,body.pdoc .dtb,body.pdoc #close,body.pdoc .pstat{display:none!important}body.pdoc .modal{position:static;background:#fff;padding:0;display:block}body.pdoc .sheet{max-height:none;height:auto;overflow:visible;box-shadow:none;padding:0}body.pdoc .dwrap{overflow:visible;padding:0;background:#fff}body.pdoc .docpage{box-shadow:none;max-width:none;padding:0;min-height:0}}
+.fbar{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.chip{background:var(--bg);border:1px solid var(--bd);border-radius:14px;padding:3px 4px 3px 10px;font-size:13px}.chip button{border:0;background:none;cursor:pointer;color:inherit;font-size:14px}

@@ -1,6 +1,8 @@
 package __PACKAGE__;
 
+import android.app.NotificationManager;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
@@ -213,6 +215,8 @@ public class NativeVideoPlugin extends Plugin {
         final boolean noAudio = Boolean.TRUE.equals(call.getBoolean("noAudio", false));
         final String name = call.getString("name", "video.mp4");
         final String outRel = cleanRel(call.getString("outRel", ""));
+        final String statusLabel = call.getString("label", "");
+        final boolean screenOn = Boolean.TRUE.equals(call.getBoolean("screenOn", false));
         final boolean deleteOriginal = Boolean.TRUE.equals(call.getBoolean("deleteOriginal", false));
         final boolean hevc = "h265".equals(call.getString("codec", "h264"));
         final long startMs = (long) (double) call.getDouble("startMs", 0.0);
@@ -268,7 +272,7 @@ public class NativeVideoPlugin extends Plugin {
 
         new Handler(Looper.getMainLooper()).post(() -> {
             try {
-                getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                if (screenOn) getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 MediaItem.Builder mib = new MediaItem.Builder().setUri(uri);
                 if (startMs > 0 || endMs > 0) {
                     MediaItem.ClippingConfiguration.Builder cc = new MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs);
@@ -313,6 +317,7 @@ public class NativeVideoPlugin extends Plugin {
                 holder[0] = tb.build();
                 active = holder[0]; activeCall = call; activeOut = outFile; activeFinished = finished;
                 final long t0 = System.currentTimeMillis();
+                final long[] lastNote = { -10000 };
                 holder[0].start(emb.build(), outFile.getAbsolutePath());
                 final ProgressHolder ph = new ProgressHolder();
                 main.postDelayed(new Runnable() {
@@ -324,6 +329,7 @@ public class NativeVideoPlugin extends Plugin {
                         p.put("pct", st == Transformer.PROGRESS_STATE_AVAILABLE ? ph.progress : -1);
                         p.put("state", st); p.put("outBytes", (double) written); p.put("elapsedMs", (double) el);
                         notifyListeners("progress", p);
+                        if (el - lastNote[0] >= 3000) { lastNote[0] = el; DocForgeService.update(getContext(), (statusLabel.isEmpty() ? "" : statusLabel + " · ") + (st == Transformer.PROGRESS_STATE_AVAILABLE ? ph.progress + "% · " : "") + (written / 1048576) + " MB written"); }
                         if (el > 150000 && written == 0) {   // nothing written after 2.5 min = stuck
                             finished[0] = true;
                             holder[0].cancel(); outFile.delete();
@@ -339,6 +345,23 @@ public class NativeVideoPlugin extends Plugin {
                 call.reject("Could not start: " + t.getMessage());
             }
         });
+    }
+
+    /** Foreground service + wake lock so long jobs keep running with the screen off. */
+    @PluginMethod
+    public void keepAwake(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        try {
+            Context c = getContext();
+            Intent i = new Intent(c, DocForgeService.class);
+            if (on) { if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i); }
+            else {
+                c.stopService(i);
+                String sum = call.getString("summary", "");
+                if (sum != null && !sum.isEmpty()) DocForgeService.announce(c, sum);
+            }
+        } catch (Throwable ignored) { /* not fatal: the job still runs while the app is open */ }
+        call.resolve();
     }
 
     @PluginMethod
