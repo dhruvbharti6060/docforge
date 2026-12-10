@@ -86,14 +86,14 @@ const SCAN = (() => {
       h('label', { className: 'o chk' }, ocrBox, ' Make text searchable (OCR, English; slower)'), exportBtn, status, results);
 
     async function add(files) {
-      for (const f of files) {
-        status.textContent = 'Reading photo…';
-        try { const src = await fileToCanvas(f); pages.push({ src, corners: autoCorners(src) }); } catch (e) { status.className = 'msg er'; status.textContent = 'Could not read ' + f.name; return; }
+      for (const f0 of files) {
+        status.textContent = 'Reading photo…'; const f = f0;
+        try { const src = await fileToCanvas(await snapshot(f0)); pages.push({ src, corners: autoCorners(src) }); } catch (e) { status.className = 'msg er'; status.textContent = (e && e.message && /DocForge/.test(e.message)) ? e.message : 'Could not read ' + f.name; return; }
       }
       status.textContent = ''; draw();
     }
-    camIn.onchange = () => { add(camIn.files); camIn.value = ''; };
-    galIn.onchange = () => { add(galIn.files); galIn.value = ''; };
+    camIn.onchange = async () => { await add([...camIn.files]); camIn.value = ''; };
+    galIn.onchange = async () => { await add([...galIn.files]); galIn.value = ''; };
 
     function draw() {
       list.innerHTML = ''; exportBtn.disabled = !pages.length;

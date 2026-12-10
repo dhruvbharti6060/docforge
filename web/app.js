@@ -49,9 +49,10 @@ function openTool(t) {
     });
   };
   drop.onclick = () => input.click(); drop.onkeydown = e => (e.key === 'Enter' || e.key === ' ') && input.click();
-  input.onchange = () => { addFiles(input.files); input.value = ''; };
+  const pick = async fl => { const list = [...fl]; drop.classList.add('busy'); const old = drop.textContent; drop.textContent = 'Reading file…'; try { addFiles(await snapshotAll(list)); } catch (e) { msg.className = 'msg er'; msg.textContent = e.message; } drop.textContent = old; drop.classList.remove('busy'); };
+  input.onchange = async () => { await pick(input.files); input.value = ''; };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files); };
   if (!t.noFile) panel.append(drop, input, list);
 
   const getters = {};

@@ -86,17 +86,18 @@ const DOCED = (() => {
     page.innerHTML = '<p><br></p>';
 
     fileIn.onchange = async () => {
-      const f = fileIn.files[0]; fileIn.value = ''; if (!f) return; name = base(f.name); status.textContent = 'Opening…';
+      const f0 = fileIn.files[0]; if (!f0) return; name = base(f0.name); status.textContent = 'Opening…';
       try {
-        const e = ext(f.name);
+        const f = await snapshot(f0); const e = ext(f.name);
         if (e === 'docx') page.innerHTML = sanitize((await mammoth.convertToHtml({ arrayBuffer: await buf(f) })).value);
         else if (e === 'html' || e === 'htm') page.innerHTML = sanitize(await f.text());
         else if (e === 'md' || e === 'markdown') page.innerHTML = mdToHtml(await f.text());
         else page.innerHTML = (await f.text()).split(/\r?\n/).map(l => `<p>${l.replace(/&/g, '&amp;').replace(/</g, '&lt;') || '<br>'}</p>`).join('');
         status.textContent = `Opened ${f.name}. Word files keep text, headings, lists, tables and images; page layout and complex styles are simplified.`;
       } catch (er) { status.textContent = 'Could not open that file: ' + er.message; }
+      fileIn.value = '';
     };
-    imgIn.onchange = () => { const f = imgIn.files[0]; imgIn.value = ''; if (!f) return; const fr = new FileReader(); fr.onload = () => ex('insertImage', fr.result); fr.readAsDataURL(f); };
+    imgIn.onchange = async () => { const f0 = imgIn.files[0]; if (!f0) return; try { const f = await snapshot(f0); const fr = new FileReader(); fr.onload = () => ex('insertImage', fr.result); fr.readAsDataURL(f); } catch (er) { status.textContent = er.message; } imgIn.value = ''; };
 
     async function save(kind) {
       if (!kind) return; status.textContent = 'Saving…';

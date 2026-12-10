@@ -56,7 +56,7 @@ const PDFED = (() => {
 
     /* ---------- loading ---------- */
     async function newBlank() { const d = await PDFDocument.create(); d.addPage([595, 842]); S.nameBase = 'blank'; await loadBytes(await d.save()); }
-    fileIn.onchange = async () => { const f = fileIn.files[0]; fileIn.value = ''; if (!f) return; S.nameBase = base(f.name); status.textContent = 'Opening…'; try { await loadBytes(await f.arrayBuffer()); } catch (e) { status.textContent = 'Could not open that PDF: ' + e.message; } };
+    fileIn.onchange = async () => { const f = fileIn.files[0]; if (!f) return; S.nameBase = base(f.name); status.textContent = 'Opening…'; try { await loadBytes(await (await snapshot(f)).arrayBuffer()); } catch (e) { status.textContent = 'Could not open that PDF: ' + e.message; } fileIn.value = ''; };
     async function loadBytes(ab) {
       S.bytes = ab; S.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(ab.slice(0)) }).promise; S.pp = {}; S.imgs = {}; S.lines = {};
       S.pages = []; for (let i = 0; i < S.pdf.numPages; i++) S.pages.push({ id: S.uid++, src: i, rot: 0, blank: null, anns: [] });
@@ -228,7 +228,7 @@ const PDFED = (() => {
     }
 
     /* ---------- images & signature ---------- */
-    imgIn.onchange = async () => { const f = imgIn.files[0]; imgIn.value = ''; if (!f || !S.pages.length) return; const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); }); await placeImage(await normalizeImg(url, f.name)); };
+    imgIn.onchange = async () => { const f0 = imgIn.files[0]; if (!f0 || !S.pages.length) return; try { const f = await snapshot(f0); const url = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); }); await placeImage(await normalizeImg(url, f.name)); } catch (e) { status.textContent = e.message; } imgIn.value = ''; };
     async function normalizeImg(url, name) { if (/^data:image\/(png|jpeg)/.test(url)) return url; const im = await loadImage(await (await fetch(url)).blob()); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); return c.toDataURL('image/png'); }
     function currentPage() { const r = view.getBoundingClientRect(); let best = S.pages[0], bd = 1e9; for (const e of S.pages) { if (!e.pg) continue; const q = e.pg.getBoundingClientRect(), d = Math.abs(q.top + q.height / 2 - (r.top + r.height / 2)); if (d < bd) { bd = d; best = e; } } return best; }
     async function placeImage(url) {
@@ -293,7 +293,7 @@ const PDFED = (() => {
     S.api = { loadBytes, exportPdf, setTool, getLines, editExisting, S, select, push, drawOverlay, prepare, renderAll };
     mount.last = S.api;
     // drop a file anywhere
-    view.ondragover = ev => ev.preventDefault(); view.ondrop = async ev => { ev.preventDefault(); const f = ev.dataTransfer.files[0]; if (f && /\.pdf$/i.test(f.name)) { S.nameBase = base(f.name); await loadBytes(await f.arrayBuffer()); } };
+    view.ondragover = ev => ev.preventDefault(); view.ondrop = async ev => { ev.preventDefault(); const f = ev.dataTransfer.files[0]; if (f && /\.pdf$/i.test(f.name)) { S.nameBase = base(f.name); await loadBytes(await (await snapshot(f)).arrayBuffer()); } };
     view.append(el('div', { className: 'empty' }, el('p', { textContent: 'Open a PDF to edit it like a document: click text to change it, add text, draw, highlight, sign, white-out or redact, and manage pages.' }), btn('📂 Open a PDF', '', () => fileIn.click(), 'primary'), btn('🆕 Blank document', '', () => newBlank())));
     window.__pdfed = S.api;
   }

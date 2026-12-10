@@ -3,6 +3,25 @@ const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 
 /* ---------- helpers ---------- */
+/* Android WebView hands out File objects that stop being readable once the <input> is cleared
+   or the picker's temporary permission lapses (NotReadableError). So copy every picked file into
+   memory immediately, in chunks, before doing anything else. */
+async function snapshot(f) {
+  if (!f || f._snap) return f;
+  const CH = 8 << 20, parts = [];
+  try {
+    for (let o = 0; o < f.size; o += CH) parts.push(await f.slice(o, Math.min(f.size, o + CH)).arrayBuffer());
+  } catch (e1) {
+    try {  // second route: FileReader
+      parts.length = 0;
+      for (let o = 0; o < f.size; o += CH) parts.push(await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsArrayBuffer(f.slice(o, Math.min(f.size, o + CH))); }));
+    } catch (e2) {
+      throw new Error('This device would not let DocForge read "' + f.name + '". Pick the file again from "Files" / "Downloads" (not from a cloud-only item that has not been downloaded), or copy it to local storage first. (' + (e2.name || e1.name) + ')');
+    }
+  }
+  const out = new File(parts, f.name, { type: f.type, lastModified: f.lastModified }); out._snap = true; return out;
+}
+const snapshotAll = async list => { const r = []; for (const f of list) r.push(await snapshot(f)); return r; };
 const buf = f => f.arrayBuffer();
 const base = n => n.replace(/\.[^.]+$/, '');
 const ext = n => (n.split('.').pop() || '').toLowerCase();
