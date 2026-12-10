@@ -59,6 +59,19 @@ const VPRESETS = {
   'Target file size (set the MB below)': { target: true, ab: '96k' },
   'Lossless repack: strip metadata only, zero quality change': { copy: true },
 };
+/* Android app: compress with the phone's own hardware encoder (no RAM limit, works for huge files). */
+const nativeVideo = () => { try { return window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeVideo') ? Capacitor.registerPlugin('NativeVideo') : null; } catch { return null; } };
+async function nativeCompress(f, o, P, ctx) {
+  const nv = nativeVideo(), sub = await nv.addListener('progress', e => ctx.pct((e.pct || 0) / 100));
+  try {
+    ctx.say('Compressing with your phone\'s video chip… keep the app open, the screen stays on');
+    const ab = o.audio === 'preset default' ? P.ab : o.audio;
+    const r = await nv.compress({ uri: f._uri, name: f.name, copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
+      h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
+      noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 });
+    return ['Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.')];
+  } finally { try { sub.remove(); } catch {} }
+}
 const keepExt = n => (['mp4', 'mov', 'm4v', 'mkv', 'webm'].includes(ext(n)) ? ext(n) : 'mkv');
 const videoAccept = '.mp4,.mov,.mkv,.webm,.avi,.m4v,.3gp,.flv,.wmv,.mpg,.mpeg,.ts';
 
@@ -116,7 +129,7 @@ async function searchablePdf(canvases, ctx, ocr = true) {
 /* ---------- registry additions ---------- */
 TOOLS.push(
   /* ===== video & audio ===== */
-  { id: 'vcompress', group: 'media', icon: '🎬', title: 'Video compressor', desc: 'Shrink videos: from near-lossless to tiny, or hit a target size.', accept: videoAccept,
+  { id: 'vcompress', group: 'media', icon: '🎬', title: 'Video compressor', desc: 'Shrink videos: from near-lossless to tiny, or hit a target size.', accept: videoAccept, nativePick: true,
     options: [
       { id: 'preset', label: 'Quality / size preset', type: 'select', options: Object.keys(VPRESETS), default: Object.keys(VPRESETS)[2] },
       { id: 'target', label: 'Target size in MB (for "Target file size")', type: 'number', default: 10 },
@@ -127,6 +140,7 @@ TOOLS.push(
     ],
     async run(files, o, ctx = NOCTX) {
       const f = files[0], P = VPRESETS[o.preset] || VPRESETS[Object.keys(VPRESETS)[2]];
+      if (f._uri) return nativeCompress(f, o, P, ctx);
       const dur = P.target ? await mediaDuration(f) : 0;
       if (P.target && !dur) throw new Error('Could not read the video length for a target size. Pick another preset.');
       const kept = keepExt(f.name), out = P.copy ? 'out.' + kept : 'out.mp4';

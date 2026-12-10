@@ -1,0 +1,257 @@
+package __PACKAGE__;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.database.Cursor;
+import android.media.MediaMetadataRetriever;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.view.WindowManager;
+
+import androidx.activity.result.ActivityResult;
+import androidx.media3.common.Effect;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.effect.FrameDropEffect;
+import androidx.media3.effect.Presentation;
+import androidx.media3.transformer.AudioEncoderSettings;
+import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultEncoderFactory;
+import androidx.media3.transformer.EditedMediaItem;
+import androidx.media3.transformer.Effects;
+import androidx.media3.transformer.ExportException;
+import androidx.media3.transformer.ExportResult;
+import androidx.media3.transformer.ProgressHolder;
+import androidx.media3.transformer.Transformer;
+import androidx.media3.transformer.VideoEncoderSettings;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.PluginMethod;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Native video compression with Android's built-in hardware encoder (Media3 Transformer).
+ * Reads the picked video straight from storage and writes straight to storage, so file size
+ * is not limited by RAM (unlike the in-browser engine).
+ */
+@CapacitorPlugin(name = "NativeVideo")
+public class NativeVideoPlugin extends Plugin {
+
+    @PluginMethod
+    public void pick(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("video/*");
+        startActivityForResult(call, i, "pickResult");
+    }
+
+    @ActivityCallback
+    private void pickResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("cancelled");
+            return;
+        }
+        Uri u = result.getData().getData();
+        String name = "video";
+        long size = 0;
+        try (Cursor c = getContext().getContentResolver().query(u, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME), s = c.getColumnIndex(OpenableColumns.SIZE);
+                if (n >= 0) name = c.getString(n);
+                if (s >= 0 && !c.isNull(s)) size = c.getLong(s);
+            }
+        } catch (Exception ignored) { }
+        JSObject r = new JSObject();
+        r.put("uri", u.toString());
+        r.put("name", name);
+        r.put("size", (double) size);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void compress(final PluginCall call) {
+        call.setKeepAlive(true);
+        new Thread(() -> {
+            try {
+                prepareAndStart(call);
+            } catch (Throwable t) {
+                call.reject("Could not start: " + t.getMessage());
+            }
+        }).start();
+    }
+
+    private static int toInt(String s) { try { return Integer.parseInt(s); } catch (Exception e) { return 0; } }
+
+    private void prepareAndStart(final PluginCall call) throws Exception {
+        final String uriStr = call.getString("uri");
+        if (uriStr == null) { call.reject("No video chosen"); return; }
+        final Uri uri = Uri.parse(uriStr);
+        final boolean copy = Boolean.TRUE.equals(call.getBoolean("copy", false));
+        final int crf = call.getInt("crf", 28);
+        final int capH = call.getInt("h", 0);
+        final int reqFps = call.getInt("fps", 0);
+        final double targetMB = call.getDouble("targetMB", 0.0);
+        final int audioBps = call.getInt("audioBps", 128000);
+        final boolean noAudio = Boolean.TRUE.equals(call.getBoolean("noAudio", false));
+        final String name = call.getString("name", "video.mp4");
+
+        // read source facts
+        int w = 0, h = 0, rot = 0; double durSec = 0, srcFps = 0; long srcBr = 0;
+        MediaMetadataRetriever mr = new MediaMetadataRetriever();
+        try {
+            mr.setDataSource(getContext(), uri);
+            w = toInt(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            h = toInt(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            rot = toInt(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+            durSec = toInt(mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)) / 1000.0;
+            String br = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE);
+            if (br != null) srcBr = Long.parseLong(br);
+            String fr = mr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);
+            if (fr != null) srcFps = Double.parseDouble(fr);
+        } catch (Exception e) {
+            // keep zeros; handled below
+        } finally { try { mr.release(); } catch (Exception ignored) { } }
+        if (rot == 90 || rot == 270) { int t = w; w = h; h = t; }
+        if (srcFps <= 0) srcFps = 30;
+        if (durSec <= 0 && targetMB > 0) { call.reject("Could not read the video length for a target size. Pick another preset."); return; }
+
+        final long inSize = sizeOf(uri);
+        final int outH = (h > 0 && capH > 0 && capH < h) ? capH : h;
+        final double scale = h > 0 ? (double) outH / h : 1;
+        final int outW = (int) Math.round(w * scale);
+        final double fps = reqFps > 0 ? Math.min(reqFps, srcFps) : srcFps;
+
+        long vbr;
+        if (targetMB > 0) {
+            double total = targetMB * 8 * 1024 * 1024 * 0.93 / durSec;
+            vbr = (long) Math.max(100_000, total - (noAudio ? 0 : audioBps));
+        } else {
+            double bpp = crf <= 18 ? 0.14 : crf <= 23 ? 0.09 : crf <= 28 ? 0.055 : crf <= 32 ? 0.04 : 0.03;
+            vbr = (long) (bpp * Math.max(1, outW) * Math.max(1, outH) * fps);
+            if (srcBr > 0) vbr = Math.min(vbr, (long) (srcBr * 0.85));
+            vbr = Math.max(vbr, 150_000);
+        }
+        final long videoBitrate = Math.min(vbr, Integer.MAX_VALUE);
+
+        final File outFile = new File(getContext().getCacheDir(), "dfout-" + System.currentTimeMillis() + ".mp4");
+        final boolean needScale = capH > 0 && h > 0 && capH < h;
+
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                EditedMediaItem.Builder emb = new EditedMediaItem.Builder(new MediaItem.Builder().setUri(uri).build());
+                List<Effect> vfx = new ArrayList<>();
+                if (!copy) {
+                    if (needScale) vfx.add(Presentation.createForHeight(outH));
+                    if (reqFps > 0 && reqFps < srcFps) vfx.add(FrameDropEffect.createDefaultFrameDropEffect((float) reqFps));
+                }
+                emb.setEffects(new Effects(Collections.emptyList(), vfx));
+                if (noAudio) emb.setRemoveAudio(true);
+
+                Transformer.Builder tb = new Transformer.Builder(getContext());
+                if (!copy) {
+                    tb.setVideoMimeType(MimeTypes.VIDEO_H264);
+                    tb.setEncoderFactory(new DefaultEncoderFactory.Builder(getContext())
+                        .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate((int) videoBitrate).build())
+                        .setRequestedAudioEncoderSettings(new AudioEncoderSettings.Builder().setBitrate(audioBps).build())
+                        .build());
+                }
+                final Handler main = new Handler(Looper.getMainLooper());
+                final Transformer[] holder = new Transformer[1];
+                final boolean[] finished = { false };
+                tb.addListener(new Transformer.Listener() {
+                    @Override
+                    public void onCompleted(Composition composition, ExportResult exportResult) {
+                        finished[0] = true;
+                        getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        new Thread(() -> finish(call, outFile, name, inSize)).start();
+                    }
+                    @Override
+                    public void onError(Composition composition, ExportResult exportResult, ExportException e) {
+                        finished[0] = true;
+                        getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        outFile.delete();
+                        call.reject("This phone could not process the video: " + e.getMessage());
+                    }
+                });
+                holder[0] = tb.build();
+                holder[0].start(emb.build(), outFile.getAbsolutePath());
+                final ProgressHolder ph = new ProgressHolder();
+                main.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (finished[0]) return;
+                        if (holder[0].getProgress(ph) != Transformer.PROGRESS_STATE_NOT_STARTED) {
+                            JSObject p = new JSObject(); p.put("pct", ph.progress); notifyListeners("progress", p);
+                        }
+                        main.postDelayed(this, 700);
+                    }
+                }, 700);
+            } catch (Throwable t) {
+                getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                call.reject("Could not start: " + t.getMessage());
+            }
+        });
+    }
+
+    private long sizeOf(Uri u) {
+        try (Cursor c = getContext().getContentResolver().query(u, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) { int s = c.getColumnIndex(OpenableColumns.SIZE); if (s >= 0 && !c.isNull(s)) return c.getLong(s); }
+        } catch (Exception ignored) { }
+        return 0;
+    }
+
+    private void finish(PluginCall call, File outFile, String srcName, long inSize) {
+        try {
+            String base = srcName.replaceAll("\\.[^.]+$", "");
+            String fname = base + "-compressed.mp4";
+            String where;
+            ContentResolver cr = getContext().getContentResolver();
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Video.Media.DISPLAY_NAME, fname);
+                v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/DocForge");
+                v.put(MediaStore.Video.Media.IS_PENDING, 1);
+                Uri item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                if (item == null) throw new Exception("could not create the output file");
+                try (InputStream in = new FileInputStream(outFile); OutputStream out = cr.openOutputStream(item)) {
+                    byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                v.clear(); v.put(MediaStore.Video.Media.IS_PENDING, 0); cr.update(item, v, null, null);
+                where = "Movies/DocForge/" + fname + " (open it in your Gallery or Files app)";
+            } else {
+                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), "DocForge"); dir.mkdirs();
+                File dst = new File(dir, fname);
+                try (InputStream in = new FileInputStream(outFile); OutputStream out = new java.io.FileOutputStream(dst)) {
+                    byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                where = dst.getAbsolutePath();
+            }
+            long outSize = outFile.length();
+            outFile.delete();
+            JSObject r = new JSObject();
+            r.put("where", where); r.put("inSize", (double) inSize); r.put("outSize", (double) outSize);
+            call.resolve(r);
+        } catch (Throwable t) {
+            call.reject("Compressed, but saving failed: " + t.getMessage());
+        }
+    }
+}

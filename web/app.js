@@ -42,7 +42,7 @@ function openTool(t) {
   const drawList = () => {
     list.innerHTML = '';
     files.forEach((f, i) => {
-      const li = h('li'); li.append(h('span', { textContent: f.name + ' (' + (f.size / 1024).toFixed(0) + ' KB)' }));
+      const li = h('li'); li.append(h('span', { textContent: f.name + ' (' + (f.size > 1 << 30 ? (f.size / 1073741824).toFixed(2) + ' GB' : f.size > 1 << 20 ? (f.size / 1048576).toFixed(1) + ' MB' : (f.size / 1024).toFixed(0) + ' KB') + ')' }));
       if (t.multiple) { const up = h('button', { textContent: '↑', title: 'Move up', onclick: () => { if (i) { [files[i - 1], files[i]] = [files[i], files[i - 1]]; drawList(); } } }); const dn = h('button', { textContent: '↓', title: 'Move down', onclick: () => { if (i < files.length - 1) { [files[i + 1], files[i]] = [files[i], files[i + 1]]; drawList(); } } }); li.append(up, dn); }
       li.append(h('button', { textContent: '✕', title: 'Remove', onclick: () => { files.splice(i, 1); drawList(); } }));
       list.append(li);
@@ -53,6 +53,11 @@ function openTool(t) {
   input.onchange = async () => { const big = [...input.files].some(f => f.size > BIG_FILE); await pick(input.files); if (!big) input.value = ''; /* big files stay referenced by the input (clearing it breaks them on Android) */ };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files); };
+  const nv = t.nativePick && typeof nativeVideo === 'function' ? nativeVideo() : null;
+  if (nv) {  /* Android app: pick through the system picker so huge videos are never loaded into memory */
+    drop.textContent = 'Tap to choose a video (any size)';
+    drop.onclick = async () => { try { const r = await nv.pick(); files = [{ name: r.name, size: r.size, _uri: r.uri }]; drawList(); } catch (e) { if (!/cancel/i.test((e && e.message) || '')) { msg.className = 'msg er'; msg.textContent = 'Could not open the picker: ' + (e.message || e); } } };
+  }
   if (!t.noFile) panel.append(drop, input, list);
 
   const getters = {};

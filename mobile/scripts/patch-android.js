@@ -1,7 +1,8 @@
-// Adds the permissions DocForge needs to the generated Android manifest (run after `cap add android`).
+// Run after `cap add android`: adds permissions, the native video plugin (Media3 Transformer) and its dependency.
 const fs = require('fs'), path = require('path');
-const f = path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
-let x = fs.readFileSync(f, 'utf8');
+const root = path.join(__dirname, '..', 'android', 'app');
+const man = path.join(root, 'src', 'main', 'AndroidManifest.xml');
+let x = fs.readFileSync(man, 'utf8');
 const add = [
   '<uses-permission android:name="android.permission.CAMERA" />',
   '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
@@ -11,7 +12,38 @@ const add = [
   '<uses-feature android:name="android.hardware.camera" android:required="false" />',
 ].filter(l => !x.includes(l.match(/android:name="([^"]+)"/)[1]));
 if (add.length) x = x.replace('<application', add.join('\n    ') + '\n    <application');
-// big videos need a big WebView heap
 if (!x.includes('largeHeap')) x = x.replace('<application', '<application android:largeHeap="true"');
-fs.writeFileSync(f, x);
-console.log('Patched', f, '(+' + add.length + ' permissions)');
+fs.writeFileSync(man, x);
+console.log('Patched manifest (+' + add.length + ' permissions)');
+
+// native plugin
+const appId = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'capacitor.config.json'), 'utf8')).appId;
+const pkgDir = path.join(root, 'src', 'main', 'java', ...appId.split('.'));
+if (!fs.existsSync(path.join(pkgDir, 'MainActivity.java'))) throw new Error('MainActivity.java not found in ' + pkgDir);
+fs.writeFileSync(path.join(pkgDir, 'NativeVideoPlugin.java'), fs.readFileSync(path.join(__dirname, '..', 'native', 'NativeVideoPlugin.java'), 'utf8').replace('__PACKAGE__', appId));
+fs.writeFileSync(path.join(pkgDir, 'MainActivity.java'),
+`package ${appId};
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(NativeVideoPlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`);
+// dependency
+for (const g of ['build.gradle', 'build.gradle.kts']) {
+  const f = path.join(root, g); if (!fs.existsSync(f)) continue;
+  let s = fs.readFileSync(f, 'utf8');
+  if (!s.includes('media3-transformer')) {
+    const V = '1.8.0', q = g.endsWith('kts') ? '"' : "'";
+    const deps = ['transformer', 'effect', 'common'].map(m => `    implementation ${g.endsWith('kts') ? '(' : ''}${q}androidx.media3:media3-${m}:${V}${q}${g.endsWith('kts') ? ')' : ''}`).join('\n');
+    s = s.replace(/dependencies\s*\{/, m => m + '\n' + deps);
+    fs.writeFileSync(f, s);
+  }
+  console.log('Patched', g);
+}
