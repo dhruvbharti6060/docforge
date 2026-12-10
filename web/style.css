@@ -22,3 +22,10 @@ canvas.sig{width:100%;height:140px;border:1px solid var(--bd);border-radius:8px;
 .mini{margin-top:6px;padding:5px 10px;border-radius:8px;border:1px solid var(--bd);background:none;color:var(--tx);cursor:pointer}
 .msg{margin-top:12px;font-size:14px}.msg.er{color:var(--er)}.msg.ok{color:var(--ok)}
 .res a,.res button{display:block;margin-top:8px;padding:10px;border-radius:10px;border:1px solid var(--ok);color:var(--ok);background:none;text-align:center;text-decoration:none;font:600 14px system-ui;cursor:pointer;width:100%}
+
+.row{display:flex;gap:8px;flex-wrap:wrap}.row .go{flex:1;margin-top:8px}.go.alt{background:var(--bg);color:var(--tx);border:1px solid var(--bd)}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.thumb{border:1px solid var(--bd);border-radius:8px;padding:4px;background:var(--bg)}.thumb canvas{display:block;border-radius:4px;max-width:110px}
+.tb{display:flex;flex-wrap:wrap;gap:2px;margin-top:4px}.tb button{border:0;background:none;cursor:pointer;color:var(--tx);padding:2px 4px;font-size:14px}
+.cropov{position:sticky;top:0;background:var(--card);z-index:2;padding-bottom:10px;border-bottom:1px solid var(--bd);margin-bottom:10px}.cropov canvas{display:block;margin:auto;border-radius:8px}
+label.chk{display:flex;gap:6px;align-items:center;margin-top:12px}
+nav{flex-wrap:wrap}

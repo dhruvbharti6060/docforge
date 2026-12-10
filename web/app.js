@@ -1,6 +1,9 @@
 /* DocForge UI */
 const $ = (s, r = document) => r.querySelector(s);
 let group = 'all', query = '';
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const GROUPS = [['all', 'All'], ['scan', 'Scan'], ['convert', 'Convert'], ['pdf', 'PDF tools'], ['media', 'Video & Audio'], ['image', 'Images'], ['util', 'Utilities']];
+(() => { const nav = $('#tabs'); nav.innerHTML = ''; GROUPS.forEach(([g, label]) => nav.append(h('button', { textContent: label, className: g === 'all' ? 'on' : '' , onclick: e => { group = g; nav.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === e.target)); renderGrid(); } }))); })();
 
 function renderGrid() {
   const g = $('#grid'); g.innerHTML = '';
@@ -13,9 +16,6 @@ function renderGrid() {
   if (!g.children.length) g.innerHTML = '<p class="note">No tool matches your search.</p>';
 }
 $('#q').oninput = e => { query = e.target.value.toLowerCase(); renderGrid(); };
-document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
-  group = b.dataset.g; document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b)); renderGrid();
-});
 
 async function saveFile(blob, name) {
   const C = window.Capacitor;
@@ -32,8 +32,8 @@ async function saveFile(blob, name) {
 function openTool(t) {
   let files = [];
   const panel = $('#panel'); panel.innerHTML = '';
-  const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
   panel.append(h('h2', { textContent: t.icon + ' ' + t.title }), h('p', { className: 'd', textContent: t.desc }));
+  if (t.custom) { t.custom(panel, { h, saveFile }); $('#modal').hidden = false; return; }
   const input = h('input', { type: 'file', accept: t.accept, multiple: !!t.multiple, hidden: true });
   const drop = h('div', { className: 'drop', textContent: t.multiple ? 'Tap to choose files, or drop them here' : 'Tap to choose a file, or drop it here', tabIndex: 0 });
   const list = h('ul', { className: 'files' });
@@ -51,12 +51,14 @@ function openTool(t) {
   input.onchange = () => { addFiles(input.files); input.value = ''; };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
   drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); };
-  panel.append(drop, input, list);
+  if (!t.noFile) panel.append(drop, input, list);
 
   const getters = {};
   (t.options || []).forEach(op => {
     const wrap = h('div', { className: 'f' }); wrap.append(h('label', { className: 'o', textContent: op.label + (op.required ? ' *' : '') }));
     if (op.type === 'select') { const s = h('select'); op.options.forEach(v => s.append(h('option', { value: v, textContent: v, selected: v === op.default }))); wrap.append(s); getters[op.id] = () => s.value; }
+    else if (op.type === 'textarea') { const i = h('textarea', { rows: 5, value: op.default ?? '', placeholder: op.placeholder || '' }); i.style.cssText = 'width:100%;padding:9px;border-radius:8px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font:inherit'; wrap.append(i); getters[op.id] = () => i.value; }
+    else if (op.type === 'checkbox') { const i = h('input', { type: 'checkbox', checked: !!op.default }); i.style.width = 'auto'; wrap.append(i); getters[op.id] = () => i.checked; }
     else if (op.type === 'file') { const i = h('input', { type: 'file', accept: op.accept }); wrap.append(i); getters[op.id] = () => i.files[0] || null; }
     else if (op.type === 'sigpad') {
       const c = h('canvas', { className: 'sig', width: 720, height: 280 }), ctx = c.getContext('2d'); let drawing = false, dirty = false;
@@ -73,23 +75,24 @@ function openTool(t) {
 
   const go = h('button', { className: 'go', textContent: 'Convert / Apply' }), msg = h('div', { className: 'msg' }), res = h('div', { className: 'res' });
   go.onclick = async () => {
-    res.innerHTML = ''; msg.className = 'msg'; msg.textContent = '';
-    const need = t.min || 1;
+    res.innerHTML = ''; msg.className = 'msg'; msg.textContent = ''; msg.style.whiteSpace = '';
+    const need = t.noFile ? 0 : (t.min || 1);
     if (files.length < need) { msg.className = 'msg er'; msg.textContent = need > 1 ? `Add at least ${need} files.` : 'Choose a file first.'; return; }
     const o = {};
     for (const op of t.options || []) {
       o[op.id] = await getters[op.id]();
-      if (op.required && !o[op.id]) { msg.className = 'msg er'; msg.textContent = `"${op.label}" is required.`; return; }
+      if (op.required && !o[op.id] && o[op.id] !== 0) { msg.className = 'msg er'; msg.textContent = `"${op.label}" is required.`; return; }
     }
     go.disabled = true; msg.textContent = 'Working…';
     try {
-      const out = await t.run(files, o);
-      const note = out.find(x => typeof x === 'string');
+      const ctx = { say: m => { msg.className = 'msg'; msg.textContent = m; }, pct: p => { msg.textContent = 'Working� ' + Math.round(p * 100) + '%'; } };
+      const out = await t.run(files, o, ctx);
+      const note = out.filter(x => typeof x === 'string').join('\n');
       out.filter(x => x && x.blob).forEach(r => {
         const a = h('button', { textContent: '⬇ Download ' + r.name + ' (' + (r.blob.size / 1024).toFixed(0) + ' KB)', onclick: () => saveFile(r.blob, r.name) });
         res.append(a);
       });
-      msg.className = 'msg ok'; msg.textContent = 'Done. ' + (note || 'Your file never left this device.');
+      msg.className = 'msg ok'; msg.style.whiteSpace = 'pre-wrap'; msg.textContent = 'Done. ' + (note || 'Your file never left this device.');
     } catch (e) { console.error(e); msg.className = 'msg er'; msg.textContent = 'Failed: ' + (e.message || e); }
     go.disabled = false;
   };

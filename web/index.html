@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocForge - free PDF editor &amp; file converter</title>
-<meta name="description" content="Free, private PDF editor and file converter. Merge, split, sign, compress, convert Word/Excel/images to PDF and back. Everything runs in your browser - files never leave your device.">
+<meta name="description" content="Free, private PDF editor and file converter. Scan documents, compress video, merge/split/sign PDFs, convert Word/Excel/images to PDF and back. Everything runs in your browser - files never leave your device.">
 <meta name="theme-color" content="#4f46e5">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
@@ -13,10 +13,10 @@
 </head>
 <body>
 <header>
-  <div class="brand"><span class="logo">D</span><div><h1>DocForge</h1><p>PDF editor &amp; file converter. <b>Private:</b> files never leave your device.</p></div></div>
+  <div class="brand"><span class="logo">D</span><div><h1>DocForge</h1><p>Scanner, PDF editor, video compressor &amp; converters. <b>Private:</b> files never leave your device.</p></div></div>
   <div class="bar">
     <input id="q" type="search" placeholder="Search tools (merge, word, sign…)" aria-label="Search tools">
-    <nav id="tabs"><button data-g="all" class="on">All</button><button data-g="convert">Convert</button><button data-g="edit">Edit PDF</button></nav>
+    <nav id="tabs"></nav>
   </div>
 </header>
 <main><div id="grid" class="grid"></div>
@@ -28,7 +28,10 @@
 <script src="vendor/docx.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
 <script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script src="tools.js"></script>
+<script src="tools2.js"></script>
+<script src="scan.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

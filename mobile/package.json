@@ -3,13 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "scripts": { "prepare-web": "node scripts/copy-web.js" },
+  "scripts": {
+    "prepare-web": "node scripts/copy-web.js"
+  },
   "dependencies": {
-    "@capacitor/android": "^6.1.2",
-    "@capacitor/cli": "^6.1.2",
-    "@capacitor/core": "^6.1.2",
-    "@capacitor/filesystem": "^6.0.1",
-    "@capacitor/ios": "^6.1.2",
-    "@capacitor/share": "^6.0.2"
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/ios": "^9.1.1",
+    "@capacitor/share": "^9.0.2"
   }
 }
