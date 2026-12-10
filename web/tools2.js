@@ -80,17 +80,18 @@ async function nativeCompress(files, o, P, ctx) {
   const base = { startMs, endMs, codec: /265/.test(o.codec || '') ? 'h265' : 'h264', copy: !!P.copy, crf: P.crf || 28, targetMB: P.target ? (+o.target || 10) : 0,
     h: (o.maxh === 'preset default' ? P.h : o.maxh === 'original' ? 0 : +o.maxh) || 0, fps: o.fps === 'original' ? 0 : +o.fps,
     noAudio: o.audio === 'remove audio', audioBps: ab && ab !== 'remove audio' ? parseInt(ab) * 1000 : 128000 };
+  const delOrig = !!o.deleteOriginal && !startMs && !endMs;   // a trimmed copy is NOT a replacement for the original
   let label = '', cancelled = false;
   const sub = await nv.addListener('progress', e => {
     const el = Math.round((e.elapsedMs || 0) / 1000);
     ctx.say(label + 'Compressing on your phone: ' + (e.pct >= 0 ? Math.round(e.pct) + '% · ' : '') + fmtMB(e.outBytes || 0) + ' written · ' + mm(el) + ' elapsed' + ((e.outBytes || 0) === 0 && el > 20 ? '\n(starting up… the first output can take a minute for big videos)' : ''));
   });
   if (ctx.onCancel) ctx.onCancel(() => { cancelled = true; nv.cancel(); });
-  const done = [], failed = []; let totIn = 0, totOut = 0, lastUri = null, note = '';
+  const done = [], failed = []; let totIn = 0, totOut = 0, lastUri = null, note = '', nDeleted = 0, keptWhy = [], where = '';
   try {
     for (let i = 0; i < files.length && !cancelled; i++) {
       const f = files[i]; label = batch ? `Video ${i + 1} of ${files.length}: ${f.name}\n` : '';
-      const args = { ...base, uri: f._uri, name: f.name, subdir: f._folder || '' };
+      const args = { ...base, uri: f._uri, name: f.name, outRel: f._outRel || '', deleteOriginal: delOrig };
       try {
         let r;
         try { r = await nv.compress(args); }
@@ -98,8 +99,9 @@ async function nativeCompress(files, o, P, ctx) {
           if (args.codec === 'h265' && !/cancel/i.test((e && e.message) || '')) { ctx.say(label + 'This phone cannot encode H.265, switching to H.264…'); args.codec = 'h264'; base.codec = 'h264'; note = ' (H.265 was not available, used H.264)'; r = await nv.compress(args); }
           else throw e;
         }
-        totIn += r.inSize || 0; totOut += r.outSize || 0; lastUri = r.uri; done.push(f.name + ': ' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize));
-        if (!batch) done[0] = 'Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.') + note;
+        totIn += r.inSize || 0; totOut += r.outSize || 0; lastUri = r.uri; where = r.where || where; if (r.deleted) nDeleted++; else if (delOrig) keptWhy.push(f.name + ' (' + (r.deleteNote || 'not deleted') + ')');
+        done.push(f.name + ': ' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (delOrig ? (r.deleted ? ' · original deleted' : ' · original kept') : ''));
+        if (!batch) done[0] = 'Saved to ' + r.where + '\n' + fmtMB(r.inSize) + ' → ' + fmtMB(r.outSize) + (r.inSize ? ' (' + pctOf(r.outSize, r.inSize) + '% smaller).' : '.') + (delOrig ? (r.deleted ? '\nThe original was deleted.' : '\nThe original was kept: ' + (r.deleteNote || 'not deleted') + '.') : '') + note;
       } catch (e) {
         const m = (e && e.message) || String(e);
         if (/cancel/i.test(m)) { cancelled = true; break; }
@@ -114,9 +116,9 @@ async function nativeCompress(files, o, P, ctx) {
     if (lastUri) out.push({ action: { label: '▶ Open video', fn: () => nv.openVideo({ uri: lastUri }) } }, { action: { label: '↗ Share video', fn: () => nv.shareVideo({ uri: lastUri }) } });
     return out;
   }
-  const where = 'Movies/DocForge/' + (files[0]._folder ? files[0]._folder.replace(/[\\/:*?"<>|]/g, '_') + '/' : '');
-  const head = (cancelled ? 'Cancelled after ' : 'Finished ') + done.length + ' of ' + files.length + ' videos. ' + (done.length ? fmtMB(totIn) + ' → ' + fmtMB(totOut) + (totIn ? ' (' + pctOf(totOut, totIn) + '% smaller). ' : '. ') + 'Saved in ' + where + note : '');
-  return [head + (failed.length ? '\n\nCould not process ' + failed.length + ':\n' + failed.join('\n') : '') + (done.length ? '\n\n' + done.join('\n') : '')];
+  const folderOut = files[0]._outRel ? files[0]._outRel : 'Movies/DocForge';
+  const head = (cancelled ? 'Cancelled after ' : 'Finished ') + done.length + ' of ' + files.length + ' videos. ' + (done.length ? fmtMB(totIn) + ' → ' + fmtMB(totOut) + (totIn ? ' (' + pctOf(totOut, totIn) + '% smaller). ' : '. ') + 'Saved in ' + folderOut + '.' + (delOrig ? ' Originals deleted: ' + nDeleted + ' of ' + done.length + '.' : '') + note : '');
+  return [head + (failed.length ? '\n\nCould not process ' + failed.length + ' (their originals were NOT deleted):\n' + failed.join('\n') : '') + (keptWhy.length ? '\n\nOriginals kept:\n' + keptWhy.join('\n') : '') + (done.length ? '\n\n' + done.join('\n') : '')];
 }
 const keepExt = n => (['mp4', 'mov', 'm4v', 'mkv', 'webm'].includes(ext(n)) ? ext(n) : 'mkv');
 const videoAccept = '.mp4,.mov,.mkv,.webm,.avi,.m4v,.3gp,.flv,.wmv,.mpg,.mpeg,.ts';
@@ -204,6 +206,7 @@ TOOLS.push(
       { id: 'maxh', label: 'Max resolution', type: 'select', options: ['preset default', 'original', '1080', '720', '480', '360'], default: 'original' },
       { id: 'fps', label: 'Frame rate', type: 'select', options: ['original', '30', '24', '15'], default: 'original' },
       { id: 'audio', label: 'Audio', type: 'select', options: ['preset default', 'remove audio', '192k', '128k', '96k', '64k'], default: 'preset default' },
+      { id: 'deleteOriginal', label: 'Delete each original after it is compressed successfully (never if it fails; not when trimming)', type: 'checkbox', default: true, nativeOnly: true },
       { id: 'codec', label: 'Video codec', type: 'select', options: ['H.264 (works everywhere)', 'H.265 / HEVC (about 35% smaller, newer phones)'], default: 'H.264 (works everywhere)', nativeOnly: true },
       { id: 'trimStart', label: 'Trim: start (optional, e.g. 1:30)', type: 'text', default: '', nativeOnly: true },
       { id: 'trimEnd', label: 'Trim: end (optional)', type: 'text', default: '', nativeOnly: true },

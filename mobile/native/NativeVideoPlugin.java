@@ -81,6 +81,7 @@ public class NativeVideoPlugin extends Plugin {
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("video/*");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         startActivityForResult(call, i, "pickResult");
     }
 
@@ -117,6 +118,7 @@ public class NativeVideoPlugin extends Plugin {
     @PluginMethod
     public void pickFolder(PluginCall call) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         startActivityForResult(call, i, "folderResult");
     }
 
@@ -137,12 +139,30 @@ public class NativeVideoPlugin extends Plugin {
                 JSArray arr = new JSArray();
                 listVideos(tree, treeId, arr, 0);
                 JSObject r = new JSObject();
-                r.put("folder", folderName); r.put("items", arr);
+                r.put("folder", folderName); r.put("items", arr); r.put("outRel", outRelFor(treeId, folderName));
                 call.resolve(r);
             } catch (Throwable t) {
                 call.reject("Could not read that folder: " + t.getMessage());
             }
         }).start();
+    }
+
+    private static String safeSeg(String s) { return (s == null ? "videos" : s).replaceAll("[\\\\/:*?\"<>|]", "_").trim(); }
+
+    /** Where the compressed copies go: a sibling "<Folder>-compressed" when the folder is under DCIM or Movies, else Movies/DocForge/<Folder>-compressed. */
+    private String outRelFor(String treeId, String folderName) {
+        String dflt = "Movies/DocForge/" + safeSeg(folderName) + "-compressed";
+        try {
+            if (treeId != null && treeId.startsWith("primary:")) {
+                String p = treeId.substring("primary:".length());
+                int k = p.lastIndexOf('/');
+                if (k > 0) {
+                    String parent = p.substring(0, k), top = parent.split("/")[0];
+                    if (top.equals("DCIM") || top.equals("Movies")) return parent + "/" + safeSeg(p.substring(k + 1)) + "-compressed";
+                }
+            }
+        } catch (Exception ignored) { }
+        return dflt;
     }
 
     private void listVideos(Uri tree, String parentDocId, JSArray out, int depth) {
@@ -192,7 +212,8 @@ public class NativeVideoPlugin extends Plugin {
         final int audioBps = call.getInt("audioBps", 128000);
         final boolean noAudio = Boolean.TRUE.equals(call.getBoolean("noAudio", false));
         final String name = call.getString("name", "video.mp4");
-        final String subdir = (call.getString("subdir", "") + "").replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        final String outRel = cleanRel(call.getString("outRel", ""));
+        final boolean deleteOriginal = Boolean.TRUE.equals(call.getBoolean("deleteOriginal", false));
         final boolean hevc = "h265".equals(call.getString("codec", "h264"));
         final long startMs = (long) (double) call.getDouble("startMs", 0.0);
         final long endMs = (long) (double) call.getDouble("endMs", 0.0);
@@ -279,7 +300,7 @@ public class NativeVideoPlugin extends Plugin {
                     public void onCompleted(Composition composition, ExportResult exportResult) {
                         finished[0] = true;
                         getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                        new Thread(() -> finish(call, outFile, name, inSize, subdir)).start();
+                        new Thread(() -> finish(call, outFile, name, inSize, outRel, uri, deleteOriginal)).start();
                     }
                     @Override
                     public void onError(Composition composition, ExportResult exportResult, ExportException e) {
@@ -352,38 +373,65 @@ public class NativeVideoPlugin extends Plugin {
         return 0;
     }
 
-    private void finish(PluginCall call, File outFile, String srcName, long inSize, String subdir) {
+    private static String cleanRel(String s) {
+        StringBuilder b = new StringBuilder();
+        for (String seg : (s == null ? "" : s).split("/")) { String t = safeSeg(seg); if (!t.isEmpty() && !t.equals(".") && !t.equals("..")) { if (b.length() > 0) b.append('/'); b.append(t); } }
+        return b.toString();
+    }
+
+    private void finish(PluginCall call, File outFile, String srcName, long inSize, String outRel, Uri srcUri, boolean deleteOriginal) {
         try {
             String base = srcName.replaceAll("\\.[^.]+$", "");
             String fname = base + "-compressed.mp4";
             String where; String savedUri = null;
-            String rel = "DocForge" + (subdir.isEmpty() ? "" : "/" + subdir);
+            String rel = outRel.isEmpty() ? "Movies/DocForge" : outRel;
+            boolean verified = false;
             ContentResolver cr = getContext().getContentResolver();
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Video.Media.DISPLAY_NAME, fname);
                 v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-                v.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/" + rel);
+                v.put(MediaStore.Video.Media.RELATIVE_PATH, rel);
                 v.put(MediaStore.Video.Media.IS_PENDING, 1);
-                Uri item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                Uri item;
+                try { item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v); }
+                catch (IllegalArgumentException bad) {   // that location is not allowed for videos: use the app's own Movies folder
+                    rel = "Movies/DocForge/" + rel.substring(rel.lastIndexOf('/') + 1);
+                    v.put(MediaStore.Video.Media.RELATIVE_PATH, rel);
+                    item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                }
                 if (item == null) throw new Exception("could not create the output file");
                 try (InputStream in = new FileInputStream(outFile); OutputStream out = cr.openOutputStream(item)) {
                     byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
                 v.clear(); v.put(MediaStore.Video.Media.IS_PENDING, 0); cr.update(item, v, null, null);
                 savedUri = item.toString();
-                where = "Movies/" + rel + "/" + fname + " (open it in your Gallery or Files app)";
+                verified = sizeOf(item) > 0 && sizeOf(item) == outFile.length();
+                where = rel + "/" + fname;
             } else {
-                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), rel); dir.mkdirs();
+                File dir = new File(getContext().getExternalFilesDir(Environment.DIRECTORY_MOVIES), rel.replaceFirst("^Movies/", "")); dir.mkdirs();
                 File dst = new File(dir, fname);
                 try (InputStream in = new FileInputStream(outFile); OutputStream out = new java.io.FileOutputStream(dst)) {
                     byte[] buf = new byte[1 << 20]; int n; while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
                 where = dst.getAbsolutePath();
+                verified = dst.length() > 0 && dst.length() == outFile.length();
             }
             long outSize = outFile.length();
             outFile.delete();
+            boolean deleted = false; String deleteNote = null;
+            if (deleteOriginal) {
+                if (!verified) deleteNote = "the saved copy could not be verified, so the original was kept";
+                else {
+                    try {
+                        if (DocumentsContract.isDocumentUri(getContext(), srcUri)) deleted = DocumentsContract.deleteDocument(cr, srcUri);
+                        else deleted = cr.delete(srcUri, null, null) > 0;
+                        if (!deleted) deleteNote = "Android did not allow deleting it";
+                    } catch (Throwable t) { deleteNote = "Android did not allow deleting it"; }
+                }
+            }
             JSObject r = new JSObject();
+            r.put("deleted", deleted); if (deleteNote != null) r.put("deleteNote", deleteNote);
             if (savedUri != null) r.put("uri", savedUri);
             r.put("where", where); r.put("inSize", (double) inSize); r.put("outSize", (double) outSize);
             call.resolve(r);

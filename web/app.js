@@ -58,13 +58,13 @@ function openTool(t) {
   let folderBtn = null;
   if (nv) {  /* Android app: system pickers, so huge videos are never loaded into memory */
     drop.textContent = 'Tap to choose videos (any size)';
-    const setItems = (items, folder) => {
-      files = items.map(i => ({ name: i.name, size: i.size, _uri: i.uri, _folder: folder || '' })); drawList();
+    const setItems = (items, outRel) => {
+      files = items.map(i => ({ name: i.name, size: i.size, _uri: i.uri, _outRel: outRel || '' })); drawList();
       msg.className = 'msg'; msg.textContent = files.length > 1 ? files.length + ' videos selected (' + sizeTxt(files.reduce((a, f) => a + f.size, 0)) + ' in total)' : '';
     };
     const fail = e => { if (!/cancel/i.test((e && e.message) || '')) { msg.className = 'msg er'; msg.textContent = 'Could not open the picker: ' + ((e && e.message) || e); } };
     drop.onclick = async () => { try { setItems((await nv.pick()).items, ''); } catch (e) { fail(e); } };
-    if (t.folder) folderBtn = h('button', { className: 'mini', textContent: '📁 Compress a whole folder', onclick: async () => { try { const r = await nv.pickFolder(); if (!r.items.length) { msg.className = 'msg er'; msg.textContent = 'No videos found in "' + r.folder + '".'; return; } setItems(r.items, r.folder); } catch (e) { fail(e); } } });
+    if (t.folder) folderBtn = h('button', { className: 'mini', textContent: '📁 Compress a whole folder', onclick: async () => { try { const r = await nv.pickFolder(); if (!r.items.length) { msg.className = 'msg er'; msg.textContent = 'No videos found in "' + r.folder + '".'; return; } setItems(r.items, r.outRel); } catch (e) { fail(e); } } });
   } else if (t.folder) {  /* desktop browsers / desktop apps: choose a folder, take every video in it */
     const fin = h('input', { type: 'file', hidden: true }); fin.webkitdirectory = true; fin.multiple = true;
     fin.onchange = () => {
