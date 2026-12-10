@@ -60,7 +60,15 @@ const VPRESETS = {
   'Lossless repack: strip metadata only, zero quality change': { copy: true },
 };
 /* Android app: compress with the phone's own hardware encoder (no RAM limit, works for huge files). */
-const nativeVideo = () => { try { return window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeVideo') ? Capacitor.registerPlugin('NativeVideo') : null; } catch { return null; } };
+/* The app has no Capacitor JS bundle, only the native bridge: plugins live on Capacitor.Plugins, events via Capacitor.addListener. */
+const nativeVideo = () => {
+  try {
+    const C = window.Capacitor;
+    if (!(C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.NativeVideo)) return null;
+    const P = C.Plugins.NativeVideo;
+    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
+  } catch { return null; }
+};
 async function nativeCompress(f, o, P, ctx) {
   const nv = nativeVideo(), t0 = Date.now(); let sub = null;
   const mm = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(Math.floor(s % 60)).padStart(2, '0');
