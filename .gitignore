@@ -1,0 +1,8 @@
+desktop/node_modules/
+desktop/dist/
+desktop/web/
+mobile/node_modules/
+mobile/www/
+mobile/android/
+mobile/ios/
+.vercel/
