@@ -6,8 +6,9 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 /* Android WebView hands out File objects that stop being readable once the <input> is cleared
    or the picker's temporary permission lapses (NotReadableError). So copy every picked file into
    memory immediately, in chunks, before doing anything else. */
+const BIG_FILE = 256 << 20;  // above this we never copy into RAM (videos can be many GB)
 async function snapshot(f) {
-  if (!f || f._snap) return f;
+  if (!f || f._snap || f.size > BIG_FILE) return f;
   const CH = 8 << 20, parts = [];
   try {
     for (let o = 0; o < f.size; o += CH) parts.push(await f.slice(o, Math.min(f.size, o + CH)).arrayBuffer());

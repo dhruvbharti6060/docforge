@@ -21,17 +21,24 @@ async function getFF(ctx) {
   await ff.load({ coreURL: abs('vendor/ffmpeg/ffmpeg-core.js'), wasmURL: abs('vendor/ffmpeg/ffmpeg-core.wasm') });
   return (_ff = ff);
 }
+const MEMHINT = 'Ran out of memory while writing the result. The browser engine can hold roughly 2 GB of output. Pick a smaller preset (or a target size / lower resolution), or trim the video first. For multi-GB videos, a desktop video tool is a better fit.';
 async function runFF(file, buildArgs, outName, ctx) {
   const ff = await getFF(ctx);
   _ffLog = [];
-  const inName = 'in.' + (ext(file.name) || 'bin');
-  await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
-  ctx.say('Processing…');
+  /* Mount the file read-only (WORKERFS): ffmpeg reads it from disk on demand, so a 10 GB video
+     does NOT get copied into RAM. Only the (much smaller) output lives in memory. */
+  const leaf = 'in.' + (ext(file.name) || 'bin'), inName = '/in/' + leaf;
+  try { await ff.createDir('/in'); } catch {}
+  await ff.mount('WORKERFS', { files: [new File([file], leaf, { type: file.type })] }, '/in');
+  ctx.say('Processing… (large videos take a while; keep this window open)');
   let code;
   try { code = await ff.exec(buildArgs(inName)); }
-  finally { try { await ff.deleteFile(inName); } catch {} }
-  if (code !== 0) { try { ff.terminate(); } catch {} _ff = null; throw new Error('Could not process this file (unsupported codec or corrupt file). ' + (_ffLog.slice(-2).join(' '))); }
-  const data = await ff.readFile(outName);
+  catch (e) { try { ff.terminate(); } catch {} _ff = null; throw new Error(/memory|alloc/i.test(e.message || '') ? MEMHINT : 'Processing stopped: ' + (e.message || e)); }
+  finally { try { await ff.unmount('/in'); } catch {} }
+  if (code !== 0) { const tail = _ffLog.slice(-3).join(' '); try { ff.terminate(); } catch {} _ff = null; throw new Error(/out of memory|cannot allocate|memory access out of bounds|alloc/i.test(tail) ? MEMHINT : 'Could not process this file (unsupported codec or corrupt file). ' + tail); }
+  let data;
+  let exists = true; try { exists = (await ff.listDir('/')).some(d => d.name === outName); } catch {}
+  try { if (!exists) throw new Error('no output'); data = await ff.readFile(outName); } catch (e) { try { ff.terminate(); } catch {} _ff = null; throw new Error(exists ? MEMHINT : 'Could not process this file (unsupported codec or corrupt file). ' + _ffLog.slice(-3).join(' ')); }
   try { await ff.deleteFile(outName); } catch {}
   return new Blob([data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)]);
 }
