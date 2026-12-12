@@ -1,4 +1,4 @@
-const V = 'docforge-v14';
+const V = 'docforge-v15';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'tools.js', 'tools2.js', 'scan.js', 'editor.js', 'docedit.js', 'vendor/qrcode.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
   'vendor/pdf-lib.min.js', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/mammoth.browser.min.js', 'vendor/docx.min.js', 'vendor/jszip.min.js', 'vendor/xlsx.full.min.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));

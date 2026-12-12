@@ -66,7 +66,7 @@ const nativeVideo = () => {
     const C = window.Capacitor;
     if (!(C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.NativeVideo)) return null;
     const P = C.Plugins.NativeVideo;
-    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), pickFolder: () => P.pickFolder(), keepAwake: a => P.keepAwake(a), openVideo: a => P.openVideo(a), shareVideo: a => P.shareVideo(a), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
+    return { pick: () => P.pick(), compress: a => P.compress(a), cancel: () => P.cancel(), pickFolder: () => P.pickFolder(), keepAwake: a => P.keepAwake(a), watchState: () => P.watchState(), watchPick: a => P.watchPick(a), watchRemove: a => P.watchRemove(a), watchSettings: a => P.watchSettings(a), watchEnable: a => P.watchEnable(a), watchScan: a => P.watchScan(a), watchClearLog: () => P.watchClearLog(), openBatterySettings: () => P.openBatterySettings(), openVideo: a => P.openVideo(a), shareVideo: a => P.shareVideo(a), addListener: async (ev, fn) => C.addListener('NativeVideo', ev, fn) };
   } catch { return null; }
 };
 async function nativeCompress(files, o, P, ctx) {
@@ -406,3 +406,81 @@ TOOLS.push(
 // regroup first-batch tools
 TOOLS.forEach(t => { if (t.group === 'edit') t.group = 'pdf'; if (t.id === 'imgconv') t.group = 'image'; });
 TOOLS.find(t => t.id === 'imgconv').desc = 'Convert between PNG, JPG and WebP; shrink big photos. Re-encoding also removes GPS/EXIF data.';
+
+
+/* ---------- Android only: watch folders and auto-compress new videos in the background ---------- */
+TOOLS.push({
+  id: 'autowatch', group: 'media', icon: '🤖', nativeOnly: true,
+  title: 'Auto-compress folders', desc: 'Pick folders: every NEW video that appears is compressed in the background, then the original is deleted.',
+  custom(panel, { h }) {
+    const nv = nativeVideo();
+    const presetNames = Object.keys(VPRESETS).filter(k => VPRESETS[k].crf);
+    const ctl = {};
+    let state = { enabled: false, folders: [], settings: {}, log: [], status: '' }, busy = false;
+    const field = (label, node) => { const w = h('div', { className: 'f' }); w.append(h('label', { className: 'o', textContent: label }), node); return w; };
+    const select = (id, opts, def) => { const s = h('select'); opts.forEach(v => s.append(h('option', { value: v, textContent: v }))); s.value = def; s.onchange = () => { if (id === 'preset') ctl.maxh.value = VPRESETS[s.value] && VPRESETS[s.value].h ? 'preset default' : 'original'; save(); }; ctl[id] = s; return s; };
+    const check = (id, def) => { const c = h('input', { type: 'checkbox', checked: def }); c.style.width = 'auto'; c.onchange = () => save(); ctl[id] = c; return c; };
+
+    const statusBox = h('div', { className: 'msg' }), enableBtn = h('button', { className: 'go' }), folderBox = h('div', { className: 'fbar' });
+    const logBox = h('pre'); logBox.style.cssText = 'max-height:200px;overflow:auto;white-space:pre-wrap;font-size:12px;background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:8px;margin:6px 0';
+    const includeBox = check('include', false);
+
+    const settingsObj = () => {
+      const P = VPRESETS[ctl.preset.value] || VPRESETS[presetNames[0]], mh = ctl.maxh.value, au = ctl.audio.value;
+      return { crf: P.crf, h: (mh === 'preset default' ? P.h : mh === 'original' ? 0 : +mh) || 0, fps: ctl.fps.value === 'original' ? 0 : +ctl.fps.value,
+        codec: /265/.test(ctl.codec.value) ? 'h265' : 'h264', noAudio: au === 'remove audio',
+        audioBps: (au === 'preset default' ? parseInt(P.ab) : au === 'remove audio' ? 128 : parseInt(au)) * 1000,
+        duty: +ctl.duty.value.replace('%', ''), onlyCharging: ctl.charging.checked, deleteOriginal: ctl.del.checked,
+        ui: { preset: ctl.preset.value, maxh: mh, fps: ctl.fps.value, codec: ctl.codec.value, audio: au, duty: ctl.duty.value } };
+    };
+    const save = async () => { try { apply(await nv.watchSettings(settingsObj()), false); } catch {} };
+    const apply = (st, fillControls) => {
+      state = st;
+      if (fillControls) { const u = (st.settings && st.settings.ui) || {}; if (u.preset) { ctl.preset.value = u.preset; ctl.maxh.value = u.maxh; ctl.fps.value = u.fps; ctl.codec.value = u.codec; ctl.audio.value = u.audio; ctl.duty.value = u.duty; } if (st.settings && 'onlyCharging' in st.settings) { ctl.charging.checked = !!st.settings.onlyCharging; ctl.del.checked = st.settings.deleteOriginal !== false; } }
+      enableBtn.textContent = st.enabled ? '⏸ Turn auto-compress OFF' : '▶ Turn auto-compress ON';
+      statusBox.className = 'msg' + (st.enabled ? ' ok' : ''); statusBox.textContent = st.enabled ? (st.status || 'Starting…') : 'Auto-compress is OFF';
+      folderBox.innerHTML = '';
+      (st.folders || []).forEach(F => folderBox.append(h('span', { className: 'chip', textContent: '📁 ' + F.name + ' → ' + F.outRel + ' ' }, h('button', { textContent: '✕', title: 'Stop watching this folder', onclick: async () => { try { apply(await nv.watchRemove({ tree: F.tree }), false); } catch (e) { statusBox.textContent = e.message; } } }))));
+      if (!(st.folders || []).length) folderBox.append(h('span', { className: 'note', textContent: 'No folders yet. Add one below.' }));
+      logBox.textContent = (st.log || []).slice().reverse().join('\n') || 'Nothing has happened yet.';
+    };
+    const refresh = async () => { if (busy) return; try { apply(await nv.watchState(), false); } catch {} };
+
+    const grid = h('div');
+    grid.append(
+      field('Quality / size', select('preset', presetNames, presetNames[0])),
+      field('Max resolution', select('maxh', ['preset default', 'original', '1080', '720', '480', '360'], 'original')),
+      field('Frame rate', select('fps', ['original', '30', '24', '15'], 'original')),
+      field('Audio', select('audio', ['preset default', 'remove audio', '192k', '128k', '96k', '64k'], 'preset default')),
+      field('Video codec', select('codec', ['H.264 (works everywhere)', 'H.265 / HEVC (about 35% smaller, newer phones)'], 'H.264 (works everywhere)')),
+      field('How hard the phone works', select('duty', ['25%', '40%', '60%', '100%'], '40%')),
+      field('Only while charging', check('charging', false)),
+      field('Delete the original after a verified success', check('del', true)));
+
+    const addBtn = h('button', { className: 'mini', textContent: '📁 Add a folder to watch', onclick: async () => {
+      busy = true; try { apply(await nv.watchPick({ includeExisting: includeBox.checked }), false); } catch (e) { if (!/cancel/i.test((e && e.message) || '')) { statusBox.className = 'msg er'; statusBox.textContent = (e && e.message) || String(e); } } busy = false; } });
+    enableBtn.onclick = async () => { busy = true; try { if (!state.folders.length && !state.enabled) { statusBox.className = 'msg er'; statusBox.textContent = 'Add a folder first.'; busy = false; return; } await save(); apply(await nv.watchEnable({ on: !state.enabled }), false); } catch (e) { statusBox.className = 'msg er'; statusBox.textContent = (e && e.message) || String(e); } busy = false; };
+
+    panel.append(statusBox, enableBtn,
+      h('p', { className: 'note', textContent: 'How it works: DocForge checks the folders every minute or so. A new video is compressed once it has finished being written, saved into "<Folder>-compressed", and its original is deleted only after the saved copy is verified. Videos already in a folder when you add it are left alone (unless you tick the box below). One video at a time, at low priority, with rests in between so your phone stays smooth.' }),
+      h('h3', { textContent: 'Watched folders' }), folderBox,
+      h('label', { className: 'o' }, includeBox, ' Also compress the videos already in the folder I add next'), addBtn,
+      h('h3', { textContent: 'Settings' }), grid,
+      h('div', { className: 'res' },
+        h('button', { textContent: '🔄 Scan now', onclick: async () => { try { apply(await nv.watchScan({}), false); } catch {} } }),
+        h('button', { textContent: '↻ Retry failed videos', onclick: async () => { try { apply(await nv.watchScan({ retryFailed: true }), false); } catch {} } }),
+        h('button', { textContent: '🔋 Allow background running', onclick: () => nv.openBatterySettings() }),
+        h('button', { textContent: 'Clear log', onclick: async () => { try { apply(await nv.watchClearLog(), false); } catch {} } })),
+      h('p', { className: 'note', textContent: 'Tip: set DocForge to "Unrestricted" battery use and allow notifications, or Android may stop it. It only works while the DocForge background notification is showing.' }),
+      h('h3', { textContent: 'Activity' }), logBox);
+
+    (async () => {
+      try {
+        const st = await nv.watchState(); apply(st, true);
+        if (!(st.settings && st.settings.ui)) await save();          // store the defaults on first open
+        if (st.enabled) await nv.watchEnable({ on: true });          // make sure the background service is alive
+      } catch (e) { statusBox.className = 'msg er'; statusBox.textContent = 'Auto-compress needs the Android app (' + ((e && e.message) || e) + ')'; }
+    })();
+    const timer = setInterval(() => { const m = document.getElementById('modal'); if (!document.body.contains(panel) || (m && m.hidden)) { clearInterval(timer); return; } refresh(); }, 3000);
+  }
+});

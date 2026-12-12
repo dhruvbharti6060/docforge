@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.view.WindowManager;
 
 import androidx.activity.result.ActivityResult;
@@ -41,6 +42,9 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.PluginMethod;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -387,6 +391,127 @@ public class NativeVideoPlugin extends Plugin {
             getContext().startActivity(c);
             call.resolve();
         } catch (Throwable t) { call.reject("Could not share: " + t.getMessage()); }
+    }
+
+    // ------------------------------------------------------------------ folder watcher (auto-compress)
+
+    private JSObject watchState() {
+        JSObject o = new JSObject();
+        try {
+            Context c = getContext();
+            o.put("enabled", WatchStore.enabled(c));
+            JSArray fa = new JSArray();
+            JSONArray src = WatchStore.folders(c);
+            for (int i = 0; i < src.length(); i++) {
+                JSONObject f = src.getJSONObject(i);
+                JSObject x = new JSObject();
+                x.put("tree", f.optString("tree")); x.put("name", f.optString("name")); x.put("outRel", f.optString("outRel"));
+                JSONArray bl = f.optJSONArray("baseline");
+                x.put("ignored", bl == null ? 0 : bl.length());
+                fa.put(x);
+            }
+            o.put("folders", fa);
+            o.put("settings", new JSObject(WatchStore.settings(c).toString()));
+            o.put("log", new JSArray(WatchStore.logLines(c).toString()));
+            o.put("status", WatchStore.status(c));
+        } catch (Exception ignored) { }
+        return o;
+    }
+
+    @PluginMethod
+    public void watchState(PluginCall call) { call.resolve(watchState()); }
+
+    @PluginMethod
+    public void watchPick(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(call, i, "watchPickResult");
+    }
+
+    @ActivityCallback
+    private void watchPickResult(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        final Intent d = result.getData();
+        if (result.getResultCode() != android.app.Activity.RESULT_OK || d == null || d.getData() == null) { call.reject("cancelled"); return; }
+        final Uri tree = d.getData();
+        try { getContext().getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+        final boolean includeExisting = Boolean.TRUE.equals(call.getBoolean("includeExisting", false));
+        new Thread(() -> {
+            try {
+                String treeId = DocumentsContract.getTreeDocumentId(tree);
+                String name = "videos";
+                try (Cursor q = getContext().getContentResolver().query(DocumentsContract.buildDocumentUriUsingTree(tree, treeId),
+                        new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
+                    if (q != null && q.moveToFirst() && q.getString(0) != null) name = q.getString(0);
+                } catch (Exception ignored) { }
+                JSONArray base = new JSONArray();
+                if (!includeExisting) {
+                    List<VideoEngine.Item> items = new ArrayList<>();
+                    VideoEngine.listVideos(getContext(), tree, treeId, items, 0);
+                    for (VideoEngine.Item it : items) base.put(it.docId);
+                }
+                WatchStore.addFolder(getContext(), tree.toString(), name, VideoEngine.outRelFor(treeId, name), base);
+                WatchStore.log(getContext(), "Added folder " + name + (includeExisting ? " (existing videos will be compressed too)" : " (" + base.length() + " existing videos left alone)"));
+                call.resolve(watchState());
+            } catch (Throwable t) {
+                call.reject("Could not add that folder: " + t.getMessage());
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void watchRemove(PluginCall call) {
+        String tree = call.getString("tree", "");
+        WatchStore.removeFolder(getContext(), tree);
+        try { getContext().getContentResolver().releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+        call.resolve(watchState());
+    }
+
+    @PluginMethod
+    public void watchSettings(PluginCall call) {
+        try { WatchStore.setSettings(getContext(), new JSONObject(call.getData().toString())); } catch (Exception ignored) { }
+        call.resolve(watchState());
+    }
+
+    @PluginMethod
+    public void watchEnable(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        Context c = getContext();
+        WatchStore.setEnabled(c, on);
+        try {
+            Intent i = new Intent(c, WatchService.class);
+            if (on) { if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i); WatchStore.log(c, "Auto-compress turned on"); }
+            else { c.stopService(i); WatchStore.setStatus(c, "Off"); WatchStore.log(c, "Auto-compress turned off"); }
+        } catch (Throwable t) { WatchStore.log(c, "Could not start the background service: " + t.getMessage()); }
+        call.resolve(watchState());
+    }
+
+    @PluginMethod
+    public void watchScan(PluginCall call) {
+        Context c = getContext();
+        if (Boolean.TRUE.equals(call.getBoolean("retryFailed", false))) WatchStore.clearFails(c);
+        if (WatchStore.enabled(c)) {
+            try {
+                Intent i = new Intent(c, WatchService.class).setAction(WatchService.ACTION_SCAN);
+                if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+            } catch (Throwable ignored) { }
+        }
+        call.resolve(watchState());
+    }
+
+    @PluginMethod
+    public void watchClearLog(PluginCall call) { WatchStore.clearLog(getContext()); call.resolve(watchState()); }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        try {
+            Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+        } catch (Throwable t) {
+            try { Intent i = new Intent(Settings.ACTION_SETTINGS); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); getContext().startActivity(i); } catch (Throwable ignored) { }
+        }
+        call.resolve();
     }
 
     private long sizeOf(Uri u) {

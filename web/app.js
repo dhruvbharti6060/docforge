@@ -7,7 +7,7 @@ const GROUPS = [['all', 'All'], ['scan', 'Scan'], ['convert', 'Convert'], ['pdf'
 
 function renderGrid() {
   const g = $('#grid'); g.innerHTML = '';
-  TOOLS.filter(t => (group === 'all' || t.group === group) && (t.title + ' ' + t.desc).toLowerCase().includes(query)).forEach(t => {
+  TOOLS.filter(t => (!t.nativeOnly || (typeof nativeVideo === 'function' && nativeVideo())) && (group === 'all' || t.group === group) && (t.title + ' ' + t.desc).toLowerCase().includes(query)).forEach(t => {
     const b = document.createElement('button'); b.className = 'card';
     b.innerHTML = `<div class="ic">${t.icon}</div><h3></h3><p></p>`;
     $('h3', b).textContent = t.title; $('p', b).textContent = t.desc;
